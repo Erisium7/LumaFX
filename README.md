@@ -6,7 +6,8 @@ All credit for the core engine belongs to **BlitzFX** — it built the Direct3D 
 
 > **Compatibility: Classic 1.32 (DX11) ONLY.**  
 > This does **not** work on Next-Gen (4.04) or 5.x DX12 builds.  
-> It coexists cleanly with **ReShade** (including Full Add-on Support) as long as ReShade is installed as `dxgi.dll` — LumaFX/BlitzFX runs as `d3d11.dll` and delays its DXGI hook automatically.
+> It coexists cleanly with **ReShade** (including Full Add-on Support) as long as ReShade is installed as `dxgi.dll` — LumaFX/BlitzFX runs as `d3d11.dll` and delays its DXGI hook automatically.  
+> **Early Beta:** LumaFX is still in early beta and heavily changes fog, GI/AO, exposure, and tonemapping. Custom lighting/weather mods (e.g., STLM, Immersive Lighting, WLM, Phoenix) may clash or look unintended — if you run into issues, switch to original **BlitzFX** or **Vanilla** (LumaLaunch offers a 1-click switcher on Classic 1.32).
 
 ---
 
