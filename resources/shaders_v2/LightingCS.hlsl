@@ -352,9 +352,9 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
         {
             e3_ground_albedo_srgb = albedo_translucency_texture.Load(r0.xyw).xyz;
             // Dark damp mud/soil/cobbles get gently glossier than dry bright sand/dirt
-            float damp_affinity = is_e3_grass ? 0.65f : lerp(0.90f, 0.35f, smoothstep(0.10f, 0.42f, Luminance(e3_ground_albedo_srgb)));
+            float damp_affinity = is_e3_grass ? 0.30f : lerp(0.70f, 0.22f, smoothstep(0.10f, 0.42f, Luminance(e3_ground_albedo_srgb)));
             float eff_rough_scale = lerp(1.0f, e3_ground_roughness_scale, saturate(damp_affinity));
-            roughness = clamp(roughness * eff_rough_scale, is_e3_grass ? 0.34f : 0.32f, 0.96f);
+            roughness = clamp(roughness * eff_rough_scale, is_e3_grass ? 0.52f : 0.40f, 0.96f);
             r2.w = roughness;
 
             float n_dot_v_e3 = saturate(dot(normal, v));
@@ -596,7 +596,7 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
                 if (enable_e3_glossy_ground && is_e3_ground_or_grass)
                 {
                     float sun_grazing = pow(saturate(dot(l, -v) * 0.5f + 0.5f), 2.8f);
-                    float meadow_shimmer = is_e3_grass ? (0.09f * sun_grazing * e3_ground_fresnel_boost) : 0.0f;
+                    float meadow_shimmer = is_e3_grass ? (0.035f * sun_grazing * e3_ground_fresnel_boost) : 0.0f;
                     float spec_boost = min(0.24f, e3_grazing_boost_factor * 0.20f + meadow_shimmer + e3_ground_bloom_boost * 0.12f * saturate(1.0f - roughness));
                     specular_direct *= (1.0f + spec_boost);
                 }
@@ -1371,7 +1371,7 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
                 float3 sky_base = lerp(cb12[195].rgb, sky_luma.xxx, 0.30f);
                 float3 tinted_sheen_col = sky_base * albedo_tint;
 
-                float surf_scale = is_e3_ground_or_grass ? (is_e3_grass ? 0.055f : 0.065f) : 0.030f;
+                float surf_scale = is_e3_ground_or_grass ? (is_e3_grass ? 0.020f : 0.032f) : 0.022f;
                 float smooth_bonus = lerp(0.45f, 1.05f, saturate(1.0f - roughness));
 
                 float3 raw_sheen = tinted_sheen_col * (grazing * sky_facing * ext_ao * day_sky * surf_scale * smooth_bonus * e3_ground_fresnel_boost);
@@ -1382,7 +1382,7 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
                 float capped_luma = max_add * (add_luma / (add_luma + max_add));
                 float3 final_sheen = raw_sheen * (capped_luma / add_luma);
 
-                r1.xyz *= (1.0f + min(0.18f, e3_grazing_boost_factor * 0.16f * ext_ao));
+                r1.xyz *= (1.0f + min(0.08f, e3_grazing_boost_factor * 0.08f * ext_ao));
                 r1.xyz += final_sheen;
             }
         }

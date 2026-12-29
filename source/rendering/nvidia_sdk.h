@@ -2,6 +2,7 @@
 
 #include <d3d11.h>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 #include "config.h"
@@ -60,6 +61,11 @@ private:
 
     ID3D11Device* _d3d_device = nullptr;
     ID3D11DeviceContext* _d3d_context = nullptr;
+    bool _d3d_device_owned = false;
+    bool _d3d_context_owned = false;
+
+    // Synchronization for D3D11 NGX lifecycle across render/window threads
+    std::recursive_mutex _ngx_mutex;
 
     // NGX DLAA state
     bool _ngx_initialized = false;

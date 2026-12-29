@@ -1,6 +1,7 @@
 #include "nvidia_sdk.h"
 
 #include <windows.h>
+#include <d3d11_4.h>
 #include <filesystem>
 
 #include "external/aixlog.h"
@@ -76,6 +77,64 @@ PFN_NvAPI_D3D_SetLatencyMarker pfn_NvAPI_D3D_SetLatencyMarker = nullptr;
 // Standard NVIDIA NGX project GUID for custom DX11 integration
 constexpr const char* kBlitzFxProjectId = "a0f57b54-1daf-4934-90ae-c4035c19df04";
 
+// ReShade COM interface ID to unwrap proxy D3D11 objects back to native Windows interfaces
+constexpr GUID kReShadeIID_UnwrappedObject = { 0x7f2c9a11, 0x3b4e, 0x4d6a, { 0x81, 0x2f, 0x5e, 0x9c, 0xd3, 0x7a, 0x1b, 0x42 } };
+
+template <typename T>
+T* UnwrapProxyD3D11Object(T* obj, bool& out_owned)
+{
+    out_owned = false;
+    if (obj == nullptr)
+    {
+        return nullptr;
+    }
+    T* current = obj;
+    for (int depth = 0; depth < 8; ++depth)
+    {
+        T* unwrapped = nullptr;
+        if (SUCCEEDED(current->QueryInterface(kReShadeIID_UnwrappedObject, reinterpret_cast<void**>(&unwrapped))) &&
+            unwrapped != nullptr && unwrapped != current)
+        {
+            if (out_owned)
+            {
+                current->Release();
+            }
+            current = unwrapped;
+            out_owned = true;
+        }
+        else
+        {
+            if (unwrapped != nullptr)
+            {
+                unwrapped->Release();
+            }
+            break;
+        }
+    }
+    return current;
+}
+
+template <typename T>
+struct ScopedUnwrappedD3D11
+{
+    T* ptr = nullptr;
+    bool owned = false;
+
+    explicit ScopedUnwrappedD3D11(T* obj)
+    {
+        ptr = UnwrapProxyD3D11Object(obj, owned);
+    }
+    ~ScopedUnwrappedD3D11()
+    {
+        if (owned && ptr != nullptr)
+        {
+            ptr->Release();
+        }
+    }
+    ScopedUnwrappedD3D11(const ScopedUnwrappedD3D11&) = delete;
+    ScopedUnwrappedD3D11& operator=(const ScopedUnwrappedD3D11&) = delete;
+};
+
 std::wstring GetExecutableDirectory()
 {
     wchar_t exe_path[MAX_PATH] = {};
@@ -93,15 +152,33 @@ NvidiaSdkManager& NvidiaSdkManager::Get()
 
 void NvidiaSdkManager::Initialize(ID3D11Device* d3d_device, ID3D11DeviceContext* d3d_context)
 {
-    _d3d_device = d3d_device;
-    _d3d_context = d3d_context;
+    _d3d_device = UnwrapProxyD3D11Object(d3d_device, _d3d_device_owned);
+    _d3d_context = UnwrapProxyD3D11Object(d3d_context, _d3d_context_owned);
+    if (_d3d_device_owned || _d3d_context_owned)
+    {
+        LOG(INFO) << "Unwrapped proxy D3D11 interface(s) for NVIDIA NGX/NVAPI compatibility (device="
+                  << (_d3d_device_owned ? "unwrapped" : "native")
+                  << ", context=" << (_d3d_context_owned ? "unwrapped" : "native") << ")." << std::endl;
+    }
 
-    InitializeDlaa(d3d_device);
-    InitializeReflex(d3d_device);
+    if (_d3d_context != nullptr)
+    {
+        ID3D11Multithread* multithread = nullptr;
+        if (SUCCEEDED(_d3d_context->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&multithread))) && multithread != nullptr)
+        {
+            multithread->SetMultithreadProtected(TRUE);
+            multithread->Release();
+            LOG(INFO) << "Enabled ID3D11Multithread protection on native D3D11DeviceContext." << std::endl;
+        }
+    }
+
+    InitializeDlaa(_d3d_device);
+    InitializeReflex(_d3d_device);
 }
 
 void NvidiaSdkManager::Terminate()
 {
+    std::lock_guard<std::recursive_mutex> lock(_ngx_mutex);
     ReleaseDlaaFeature();
 
     if (_ngx_params != nullptr)
@@ -145,12 +222,23 @@ void NvidiaSdkManager::Terminate()
     _reflex_available = false;
     _reflex_native_sleep = false;
     _reflex_markers_available = false;
+    if (_d3d_context_owned && _d3d_context != nullptr)
+    {
+        _d3d_context->Release();
+    }
+    if (_d3d_device_owned && _d3d_device != nullptr)
+    {
+        _d3d_device->Release();
+    }
+    _d3d_device_owned = false;
+    _d3d_context_owned = false;
     _d3d_device = nullptr;
     _d3d_context = nullptr;
 }
 
 void NvidiaSdkManager::OnResize(int width, int height)
 {
+    std::lock_guard<std::recursive_mutex> lock(_ngx_mutex);
     if (width != _dlss_width || height != _dlss_height)
     {
         ReleaseDlaaFeature();
@@ -243,7 +331,9 @@ void NvidiaSdkManager::SetDlaaPreset(int preset)
 
 bool NvidiaSdkManager::EnsureDlaaFeature(ID3D11DeviceContext* d3d_context, int width, int height)
 {
-    if (!IsDlaaAvailable() || d3d_context == nullptr || width < 32 || height < 32)
+    std::lock_guard<std::recursive_mutex> lock(_ngx_mutex);
+    ScopedUnwrappedD3D11<ID3D11DeviceContext> native_ctx(d3d_context);
+    if (!IsDlaaAvailable() || native_ctx.ptr == nullptr || width < 32 || height < 32)
     {
         return false;
     }
@@ -283,7 +373,11 @@ bool NvidiaSdkManager::EnsureDlaaFeature(ID3D11DeviceContext* d3d_context, int w
         NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
     create_params.InEnableOutputSubrects = false;
 
-    NVSDK_NGX_Result res = NGX_D3D11_CREATE_DLSS_EXT(d3d_context, &_dlss_handle, _ngx_params, &create_params);
+    LOG(INFO) << "Calling NGX_D3D11_CREATE_DLSS_EXT for " << width << "x" << height
+              << " Preset " << preset_label << " on tid=" << GetCurrentThreadId() << std::endl;
+    NVSDK_NGX_Result res = NGX_D3D11_CREATE_DLSS_EXT(native_ctx.ptr, &_dlss_handle, _ngx_params, &create_params);
+    LOG(INFO) << "NGX_D3D11_CREATE_DLSS_EXT returned 0x" << std::hex << static_cast<uint32_t>(res)
+              << std::dec << " handle=" << _dlss_handle << " on tid=" << GetCurrentThreadId() << std::endl;
     if (NVSDK_NGX_FAILED(res) || _dlss_handle == nullptr)
     {
         LOG(WARNING) << "NGX_D3D11_CREATE_DLSS_EXT failed for " << width << "x" << height
@@ -316,7 +410,9 @@ bool NvidiaSdkManager::EvaluateDlaa(
     bool reset,
     float frame_time_ms)
 {
-    if (!EnsureDlaaFeature(d3d_context, width, height))
+    std::lock_guard<std::recursive_mutex> lock(_ngx_mutex);
+    ScopedUnwrappedD3D11<ID3D11DeviceContext> native_ctx(d3d_context);
+    if (!EnsureDlaaFeature(native_ctx.ptr, width, height))
     {
         return false;
     }
@@ -343,7 +439,7 @@ bool NvidiaSdkManager::EvaluateDlaa(
     eval_params.InExposureScale = 1.0f;
     eval_params.InFrameTimeDeltaInMsec = frame_time_ms > 0.1f ? frame_time_ms : 16.666f;
 
-    NVSDK_NGX_Result res = NGX_D3D11_EVALUATE_DLSS_EXT(d3d_context, _dlss_handle, _ngx_params, &eval_params);
+    NVSDK_NGX_Result res = NGX_D3D11_EVALUATE_DLSS_EXT(native_ctx.ptr, _dlss_handle, _ngx_params, &eval_params);
     if (NVSDK_NGX_FAILED(res))
     {
         LOG(WARNING) << "NGX_D3D11_EVALUATE_DLSS_EXT failed (code=0x" << std::hex << static_cast<uint32_t>(res) << std::dec << ")" << std::endl;

@@ -255,12 +255,12 @@ struct Configuration
 
     // Stage 2: E3 Materials & Skin
     bool enable_e3_glossy_ground = true;
-    float e3_ground_roughness_scale = 0.68f;
-    float e3_ground_fresnel_boost = 0.55f;
-    float e3_ground_bloom_boost = 0.22f;
+    float e3_ground_roughness_scale = 0.84f;
+    float e3_ground_fresnel_boost = 0.24f;
+    float e3_ground_bloom_boost = 0.08f;
 
     bool enable_foliage_translucency = true;
-    float foliage_translucency_strength = 1.25f;
+    float foliage_translucency_strength = 0.78f;
 
     bool enable_roach_satin_coat = true;
     float roach_satin_strength = 0.75f;
