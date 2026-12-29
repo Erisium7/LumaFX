@@ -100,7 +100,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_DEBUG;WITCHER3RENDERING_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(ProjectDir)source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)source;$(ProjectDir)third_party\ngx\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
@@ -108,8 +108,8 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <ModuleDefinitionFile>
       </ModuleDefinitionFile>
-      <AdditionalLibraryDirectories>$(SolutionDir)lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>DirectXTexDebug.lib;detours.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(SolutionDir)lib\;$(ProjectDir)third_party\ngx\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>DirectXTexDebug.lib;detours.lib;nvsdk_ngx_d.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PreBuildEvent>
       <Command>
@@ -131,7 +131,7 @@ copy "$(SolutionDir)$(Platform)\$(Configuration)\d3d11.dll" "$(TW3_DIR)\bin\x64"
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG;WITCHER3RENDERING_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(ProjectDir)source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)source;$(ProjectDir)third_party\ngx\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
@@ -141,8 +141,8 @@ copy "$(SolutionDir)$(Platform)\$(Configuration)\d3d11.dll" "$(TW3_DIR)\bin\x64"
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <ModuleDefinitionFile>
       </ModuleDefinitionFile>
-      <AdditionalLibraryDirectories>$(SolutionDir)lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>DirectXTex.lib;detours.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(SolutionDir)lib\;$(ProjectDir)third_party\ngx\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>DirectXTex.lib;detours.lib;nvsdk_ngx_d.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
       <Command>mklink /J "$(TW3_DIR)\bin\x64\blitz_resources" "$(SolutionDir)resources"
@@ -160,7 +160,7 @@ copy "$(SolutionDir)$(Platform)\$(Configuration)\d3d11.dll" "$(TW3_DIR)\bin\x64"
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>PUBLIC_RELEASE;NDEBUG;WITCHER3RENDERING_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(ProjectDir)source;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)source;$(ProjectDir)third_party\ngx\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
@@ -170,8 +170,8 @@ copy "$(SolutionDir)$(Platform)\$(Configuration)\d3d11.dll" "$(TW3_DIR)\bin\x64"
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <ModuleDefinitionFile>
       </ModuleDefinitionFile>
-      <AdditionalLibraryDirectories>$(SolutionDir)lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>DirectXTex.lib;detours.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(SolutionDir)lib\;$(ProjectDir)third_party\ngx\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>DirectXTex.lib;detours.lib;nvsdk_ngx_d.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
       <Command>mklink /J "$(TW3_DIR)\bin\x64\blitz_resources" "$(SolutionDir)resources"
@@ -197,6 +197,7 @@ copy "$(SolutionDir)$(Platform)\$(Configuration)\d3d11.dll" "$(TW3_DIR)\bin\x64"
     <ClCompile Include="source\rendering\effects\water_renderer.cpp" />
     <ClCompile Include="source\rendering\frustum_volume.cpp" />
     <ClCompile Include="source\rendering\gui.cpp" />
+    <ClCompile Include="source\rendering\nvidia_sdk.cpp" />
     <ClCompile Include="source\rendering\pipeline_state_manager.cpp" />
     <ClCompile Include="source\rendering\effects\post_processing_renderer.cpp" />
     <ClCompile Include="source\rendering\effects\renderer_base.cpp" />
@@ -240,6 +241,7 @@ copy "$(SolutionDir)$(Platform)\$(Configuration)\d3d11.dll" "$(TW3_DIR)\bin\x64"
     <ClInclude Include="source\rendering\effects\water_renderer.h" />
     <ClInclude Include="source\rendering\frustum_volume.h" />
     <ClInclude Include="source\rendering\gui.h" />
+    <ClInclude Include="source\rendering\nvidia_sdk.h" />
     <ClInclude Include="source\rendering\pipeline_state_manager.h" />
     <ClInclude Include="source\rendering\effects\post_processing_renderer.h" />
     <ClInclude Include="source\rendering\red_shader_ids.h" />

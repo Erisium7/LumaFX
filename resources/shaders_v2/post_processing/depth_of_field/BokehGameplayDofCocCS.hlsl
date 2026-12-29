@@ -19,7 +19,20 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
     float focus_distance = enable_custom_gameplay_dof_params ? gameplay_dof_focus_distance : dof_far_focus_distance;
     float blur_distance = enable_custom_gameplay_dof_params ? gameplay_dof_blur_distance : dof_far_blur_distance;
 
+    if (enable_w2_cinematic_dof && enable_w2_dialogue_dof && is_cutscene)
+    {
+        // Witcher 2 cinematic dialogue/cutscene portrait focus range
+        focus_distance = min(focus_distance, 3.2);
+        blur_distance = min(blur_distance, 14.0);
+    }
+
     float circle_of_confusion = Rescale(focus_distance, blur_distance, scene_depth);
+
+    if (enable_w2_cinematic_dof)
+    {
+        // Creamy Witcher 2 CoC roll-off curve
+        circle_of_confusion = pow(saturate(circle_of_confusion), 0.85);
+    }
 
     coc_texture[thread_id.xy] = circle_of_confusion;
 }

@@ -265,3 +265,8 @@ paket-files/
 # Python Tools for Visual Studio (PTVS)
 __pycache__/
 *.pyc
+
+# Proprietary NVIDIA SDKs & binaries (never commit — download from NVIDIA/DLSS & NVIDIA/nvapi)
+third_party/
+*.dll
+nvngx_*.dll

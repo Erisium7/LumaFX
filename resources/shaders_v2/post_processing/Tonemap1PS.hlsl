@@ -33,20 +33,34 @@ cbuffer cBuffer : register(b3)
 
 Texture2D<float3> hdr_scene : register(t0);
 Texture2D<float> average_luminance : register(t1);
+Texture2D<float> auto_exposure_luma : register(t55);
+Texture2D<float> local_luma_grid : register(t56);
+
+SamplerState _linear_sampler;
 
 float4 PSMain(float4 sv_position : SV_Position) : SV_Target0
 {
-    float avg_luminance = average_luminance.Load(int3(0, 0, 0));
+    float vanilla_luma = average_luminance.Load(int3(0, 0, 0));
+    float hist_luma = auto_exposure_luma.Load(int3(0, 0, 0));
+    // Anchor histogram auto-exposure closely to Witcher 3's artist-authored vanilla_luma so original lighting mood & brightness stay faithful!
+    float clamped_hist = clamp(hist_luma, vanilla_luma * 0.84f, vanilla_luma * 1.16f);
+    float avg_luminance = (enable_auto_exposure && hist_luma > 1e-4f) ? lerp(vanilla_luma, clamped_hist, 0.45f) : vanilla_luma;
 
     float exposure_0 = GetExposure(avg_luminance, cb3_v9.y, cb3_v9.z, cb3_v17.x, cb3_v17.z);
     float exposure_1 = GetExposure(avg_luminance, cb3_v4.y, cb3_v4.z, cb3_v16.x, cb3_v16.z);
 
     float2 uv = SvPositionToTexCoord(sv_position);
     float vignette = GetVignetteExposureScale(uv);
-    exposure_0 *= vignette;
-    exposure_1 *= vignette;
-
     float3 hdr_color = hdr_scene.Load(uint3(sv_position.xy, 0));
+
+    float local_scale = 1.0f;
+    if (enable_local_tonemapping)
+    {
+        float local_log_l = local_luma_grid.SampleLevel(_linear_sampler, uv, 0);
+        local_scale = ComputeLocalTonemapExposureScale(hdr_color, avg_luminance, local_log_l);
+    }
+    exposure_0 *= vignette * local_scale;
+    exposure_1 *= vignette * local_scale;
 
     // TODO: bind color filter to env params
     // http://filmicworlds.com/blog/minimal-color-grading-tools/

@@ -67,6 +67,130 @@ std::unordered_map<std::string, Configuration::VariableInfo> Configuration::Crea
     EMPLACE_VARIABLE(config.gameplay_dof_focus_distance, "GameplayDofFocusDistance")
     EMPLACE_VARIABLE(config.gameplay_dof_blur_distance, "GameplayDofBlurDistance")
 
+    // Custom Graphics Upgrade Switches
+    EMPLACE_VARIABLE(config.dlaa_preset, "DlaaPreset")
+    EMPLACE_VARIABLE(config.reflex_mode, "NvidiaReflexMode")
+    EMPLACE_VARIABLE(config.reflex_fps_limit, "NvidiaReflexFpsLimit")
+    EMPLACE_VARIABLE(config.tonemap_mode, "TonemapMode")
+
+    EMPLACE_VARIABLE(config.enable_w2_cinematic_dof, "EnableW2CinematicDof")
+    EMPLACE_VARIABLE(config.w2_dof_bokeh_boost, "W2DofBokehBoost")
+    EMPLACE_VARIABLE(config.w2_dof_creamy_strength, "W2DofCreamyStrength")
+    EMPLACE_VARIABLE(config.enable_w2_dialogue_dof, "EnableW2DialogueDof")
+    EMPLACE_VARIABLE(config.w2_dialogue_dof_intensity, "W2DialogueDofIntensity")
+    EMPLACE_VARIABLE(config.w2_dialogue_min_focus_distance, "W2DialogueMinFocusDistance")
+
+    EMPLACE_VARIABLE(config.enable_ssilvb, "EnableSSILVB")
+    EMPLACE_VARIABLE(config.ssilvb_gi_intensity, "SSILVBGIIntensity")
+    EMPLACE_VARIABLE(config.ssilvb_ao_strength, "SSILVBAOStrength")
+    EMPLACE_VARIABLE(config.ssilvb_multi_bounce, "SSILVBMultiBounce")
+    EMPLACE_VARIABLE(config.ssilvb_radius, "SSILVBRadius")
+    EMPLACE_VARIABLE(config.ssilvb_debug_view, "SSILVBDebugView")
+
+    EMPLACE_VARIABLE(config.enable_volumetric_fog, "EnableVolumetricFog")
+    EMPLACE_VARIABLE(config.volumetric_fog_intensity, "VolumetricFogIntensity")
+    EMPLACE_VARIABLE(config.volumetric_fog_anisotropy, "VolumetricFogAnisotropy")
+    EMPLACE_VARIABLE(config.volumetric_fog_height_falloff, "VolumetricFogHeightFalloff")
+    EMPLACE_VARIABLE(config.volumetric_fog_local_lights, "VolumetricFogLocalLights")
+
+    EMPLACE_VARIABLE(config.enable_haircard_upgrade, "EnableHaircardUpgrade")
+    EMPLACE_VARIABLE(config.haircard_shine_strength, "HaircardShineStrength")
+    EMPLACE_VARIABLE(config.haircard_ao_strength, "HaircardAOStrength")
+    EMPLACE_VARIABLE(config.enable_foliage_micro_sheen, "EnableFoliageMicroSheen")
+
+    EMPLACE_VARIABLE(config.enable_hiz_ssr, "EnableHiZSSR")
+    EMPLACE_VARIABLE(config.hiz_ssr_intensity, "HiZSSRIntensity")
+    EMPLACE_VARIABLE(config.hiz_ssr_max_roughness, "HiZSSRMaxRoughness")
+    EMPLACE_VARIABLE(config.hiz_ssr_thickness, "HiZSSRThickness")
+
+    EMPLACE_VARIABLE(config.enable_rain_wetness, "EnableRainWetness")
+    EMPLACE_VARIABLE(config.rain_wetness_strength, "RainWetnessStrength")
+    EMPLACE_VARIABLE(config.rain_puddle_coverage, "RainPuddleCoverage")
+    EMPLACE_VARIABLE(config.rain_ripple_intensity, "RainRippleIntensity")
+    EMPLACE_VARIABLE(config.rain_wetness_override, "RainWetnessOverride")
+
+    EMPLACE_VARIABLE(config.enable_local_pcss, "EnableLocalPCSS")
+    EMPLACE_VARIABLE(config.local_pcss_strength, "LocalPCSSStrength")
+    EMPLACE_VARIABLE(config.local_pcss_softness, "LocalPCSSSoftness")
+
+    EMPLACE_VARIABLE(config.enable_aerial_perspective, "EnableAerialPerspective")
+    EMPLACE_VARIABLE(config.aerial_perspective_strength, "AerialPerspectiveStrength")
+    EMPLACE_VARIABLE(config.aerial_rayleigh_strength, "AerialRayleighStrength")
+    EMPLACE_VARIABLE(config.aerial_height_falloff, "AerialHeightFalloff")
+
+    EMPLACE_VARIABLE(config.enable_auto_exposure, "EnableAutoExposure")
+    EMPLACE_VARIABLE(config.auto_exposure_speed_up, "AutoExposureSpeedUp")
+    EMPLACE_VARIABLE(config.auto_exposure_speed_down, "AutoExposureSpeedDown")
+    EMPLACE_VARIABLE(config.enable_local_tonemapping, "EnableLocalTonemapping")
+    EMPLACE_VARIABLE(config.local_tonemap_shadows, "LocalTonemapShadows")
+    EMPLACE_VARIABLE(config.local_tonemap_highlights, "LocalTonemapHighlights")
+    EMPLACE_VARIABLE(config.enable_purkinje, "EnablePurkinje")
+    EMPLACE_VARIABLE(config.purkinje_strength, "PurkinjeStrength")
+
+    EMPLACE_VARIABLE(config.enable_debanding, "EnableDebanding")
+    EMPLACE_VARIABLE(config.enable_heat_haze, "EnableHeatHaze")
+    EMPLACE_VARIABLE(config.heat_haze_strength, "HeatHazeStrength")
+    EMPLACE_VARIABLE(config.enable_e3_senses_fire, "EnableE3SensesFire")
+    EMPLACE_VARIABLE(config.e3_senses_fire_strength, "E3SensesFireStrength")
+    EMPLACE_VARIABLE(config.enable_long_range_sss, "EnableLongRangeSSS")
+
+    EMPLACE_VARIABLE(config.enable_micro_shadowing, "EnableMicroShadowing")
+    EMPLACE_VARIABLE(config.micro_shadow_strength, "MicroShadowStrength")
+    EMPLACE_VARIABLE(config.enable_multiscatter_ggx, "EnableMultiScatterGGX")
+    EMPLACE_VARIABLE(config.enable_bent_hemi_ambient, "EnableBentHemiAmbient")
+    EMPLACE_VARIABLE(config.bent_hemi_strength, "BentHemiStrength")
+    EMPLACE_VARIABLE(config.enable_night_rim, "EnableNightRim")
+    EMPLACE_VARIABLE(config.night_rim_strength, "NightRimStrength")
+    EMPLACE_VARIABLE(config.enable_snow_glints, "EnableSnowGlints")
+    EMPLACE_VARIABLE(config.snow_glint_strength, "SnowGlintStrength")
+    EMPLACE_VARIABLE(config.enable_rain_streaks, "EnableRainStreaks")
+    EMPLACE_VARIABLE(config.rain_streak_strength, "RainStreakStrength")
+
+    EMPLACE_VARIABLE(config.enable_valley_fog, "EnableValleyFog")
+    EMPLACE_VARIABLE(config.valley_fog_density, "ValleyFogDensity")
+    EMPLACE_VARIABLE(config.valley_fog_height_offset, "ValleyFogHeightOffset")
+    EMPLACE_VARIABLE(config.enable_physical_sky, "EnablePhysicalSky")
+    EMPLACE_VARIABLE(config.physical_sky_strength, "PhysicalSkyStrength")
+    EMPLACE_VARIABLE(config.enable_shallow_water_abs, "EnableShallowWaterAbs")
+    EMPLACE_VARIABLE(config.shallow_water_abs_strength, "ShallowWaterAbsStrength")
+    EMPLACE_VARIABLE(config.enable_e3_bloom_shaping, "EnableE3BloomShaping")
+    EMPLACE_VARIABLE(config.e3_bloom_threshold, "E3BloomThreshold")
+    EMPLACE_VARIABLE(config.e3_bloom_knee, "E3BloomKnee")
+    EMPLACE_VARIABLE(config.e3_fog_color_split, "E3FogColorSplit")
+
+    EMPLACE_VARIABLE(config.enable_bent_normals_so, "EnableBentNormalsSO")
+    EMPLACE_VARIABLE(config.bent_normal_strength, "BentNormalStrength")
+    EMPLACE_VARIABLE(config.specular_occlusion_strength, "SpecularOcclusionStrength")
+
+    EMPLACE_VARIABLE(config.enable_mie_fog, "EnableMieFog")
+    EMPLACE_VARIABLE(config.mie_fog_anisotropy, "MieFogAnisotropy")
+    EMPLACE_VARIABLE(config.mie_fog_intensity, "MieFogIntensity")
+    EMPLACE_VARIABLE(config.mie_fog_warm_color, "MieFogWarmColor")
+    EMPLACE_VARIABLE(config.mie_fog_cool_color, "MieFogCoolColor")
+
+    EMPLACE_VARIABLE(config.enable_cloud_shadows, "EnableCloudShadows")
+    EMPLACE_VARIABLE(config.cloud_shadow_intensity, "CloudShadowIntensity")
+    EMPLACE_VARIABLE(config.cloud_shadow_scale, "CloudShadowScale")
+    EMPLACE_VARIABLE(config.cloud_shadow_speed, "CloudShadowSpeed")
+
+    EMPLACE_VARIABLE(config.enable_cas, "EnableCAS")
+    EMPLACE_VARIABLE(config.cas_sharpening, "CASSharpening")
+
+    EMPLACE_VARIABLE(config.enable_e3_glossy_ground, "EnableE3GlossyGround")
+    EMPLACE_VARIABLE(config.e3_ground_roughness_scale, "E3GroundRoughnessScale")
+    EMPLACE_VARIABLE(config.e3_ground_fresnel_boost, "E3GroundFresnelBoost")
+    EMPLACE_VARIABLE(config.e3_ground_bloom_boost, "E3GroundBloomBoost")
+
+    EMPLACE_VARIABLE(config.enable_foliage_translucency, "EnableFoliageTranslucency")
+    EMPLACE_VARIABLE(config.foliage_translucency_strength, "FoliageTranslucencyStrength")
+
+    EMPLACE_VARIABLE(config.enable_roach_satin_coat, "EnableRoachSatinCoat")
+    EMPLACE_VARIABLE(config.roach_satin_strength, "RoachSatinStrength")
+
+    EMPLACE_VARIABLE(config.enable_sssss, "EnableSSSSS")
+    EMPLACE_VARIABLE(config.sssss_strength, "SSSSSStrength")
+    EMPLACE_VARIABLE(config.sssss_radius, "SSSSSRadius")
+
     return map;
 }
 const std::unordered_map<std::string, Configuration::VariableInfo> Configuration::name_to_variable_map = CreateNameToVariableMap();

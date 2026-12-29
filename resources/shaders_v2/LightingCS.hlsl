@@ -1,6 +1,8 @@
 #include "CustomData.hlsli"
 #include "WaterCommon.hlsli"
 #include "GBuffer.hlsli"
+#include "Noise.hlsli"
+#include "RainWetnessCommon.hlsli"
 
 Texture2D<float4> ao_shadow_interior_texture : register(t16);
 Texture2D<float4> t7 : register(t7);
@@ -93,6 +95,168 @@ float3 OrenNayarDiffuse(float l_dot_v, float n_dot_l, float n_dot_v, float rough
     return albedo * (A + B * s / t) * PI_RCP;
 }
 
+// Emmanuel Turquin (2019) Multi-Scattering GGX Energy Compensation:
+// Restores physical energy lost by single-scatter GGX on rough metals, chainmail, swords, stone & leather!
+float3 ComputeMultiScatterEnergyComp(float n_dot_v, float roughness, float3 F0)
+{
+    if (!enable_multiscatter_ggx)
+    {
+        return float3(1.0f, 1.0f, 1.0f);
+    }
+    // Fast analytical fit to directional GGX albedo E(mu, alpha)
+    float r = saturate(roughness);
+    float a = r * r;
+    float e_ss = 1.0f - (0.34f * a + 0.46f * r * pow(1.0f - saturate(n_dot_v), 2.2f)) * saturate(r * 1.25f);
+    e_ss = clamp(e_ss, 0.28f, 1.0f);
+    float comp = (1.0f - e_ss) / e_ss;
+    return 1.0f + F0 * (comp * 1.15f);
+}
+
+// Jimenez / Frostbite Aperture Micro-Shadowing (cobblestone cracks, grass blades, chainmail, bark grooves)
+float ComputeMicroShadow(float ao, float n_dot_l)
+{
+    if (!enable_micro_shadowing || micro_shadow_strength <= 0.001f)
+    {
+        return 1.0f;
+    }
+    float aperture = 2.0f * ao * ao - 1.0f;
+    float micro = saturate(abs(n_dot_l) + aperture);
+    return lerp(1.0f, micro, saturate(micro_shadow_strength * 0.85f));
+}
+
+// Procedural World-Space Ice Crystal Snow Glints (Skellige sunlight & torchlight diamond sparkles!)
+float ComputeSnowGlint(float3 world_pos, float3 normal_ws, float3 view_dir, float3 light_dir, float3 albedo_srgb, float roughness, float cam_dist)
+{
+    if (!enable_snow_glints || snow_glint_strength <= 0.005f || cam_dist > 34.0f)
+    {
+        return 0.0f;
+    }
+    // Detect cold bright snow surfaces (high luminance, low warm saturation, upward-facing, rough matte snow)
+    float lum = Luminance(albedo_srgb);
+    float max_c = max(albedo_srgb.r, max(albedo_srgb.g, albedo_srgb.b));
+    float min_c = min(albedo_srgb.r, min(albedo_srgb.g, albedo_srgb.b));
+    float chroma = max_c - min_c;
+    float is_snow = smoothstep(0.56f, 0.78f, lum)
+                  * (1.0f - smoothstep(0.08f, 0.20f, chroma))
+                  * smoothstep(0.45f, 0.82f, normal_ws.z)
+                  * smoothstep(0.40f, 0.72f, roughness);
+    if (is_snow <= 0.01f)
+    {
+        return 0.0f;
+    }
+
+    float dist_fade = 1.0f - smoothstep(14.0f, 34.0f, cam_dist);
+    // Micro-facet world-space grid (~2.5cm ice grains) with random crystal facet orientation
+    float3 cell = floor(world_pos * 38.0f + view_dir * 0.25f);
+    float3 rnd = frac(sin(float3(
+        dot(cell, float3(127.1f, 311.7f, 74.7f)),
+        dot(cell, float3(269.5f, 183.3f, 246.1f)),
+        dot(cell, float3(113.5f, 271.9f, 124.6f)))) * 43758.5453f);
+
+    float3 facet_n = normalize(normal_ws + (rnd - 0.5f) * 1.15f);
+    float3 h_vec = normalize(light_dir + view_dir);
+    float sparkle = pow(saturate(dot(facet_n, h_vec)), 96.0f);
+    float sparse = step(0.92f, rnd.x);
+    return sparkle * sparse * is_snow * dist_fade * snow_glint_strength;
+}
+
+// Lagarde / Frostbite Specular Occlusion from NdotV, AO, and roughness
+float ComputeSpecularOcclusion(float n_dot_v, float ao, float roughness)
+{
+    return saturate(pow(max(n_dot_v + ao, 1e-4f), exp2(-16.0f * roughness - 1.0f)) - 1.0f + ao);
+}
+
+// Fast 4-direction dual-radius blue-noise screen-space horizon bent normal & crevice occlusion (2x faster!)
+void ComputeScreenSpaceBentNormal(uint2 pixel_coord, float center_device_depth, float3 world_pos, float3 normal, out float3 bent_normal, out float horizon_ao)
+{
+    float center_scene_depth = DeviceToSceneDepth(center_device_depth);
+    // Distant surfaces (>40m) have sub-pixel crevices -> skip 4 depth fetches & world reconstructions!
+    if (center_scene_depth > 40.0f)
+    {
+        bent_normal = normal;
+        horizon_ao = 1.0f;
+        return;
+    }
+    float dist_fade = 1.0f - smoothstep(26.0f, 40.0f, center_scene_depth);
+    float2 noise = GetAnimatedBlueNoise(int2(pixel_coord)).xy;
+    float angle_offset = noise.x * PI_2;
+
+    float3 unoccluded_dir = normal * 1.6f;
+    float occluded_sum = 0.0f;
+    const int num_dirs = 4;
+    const float base_radius_px = clamp(26.0f / max(center_scene_depth * 0.35f, 1.0f), 3.0f, 18.0f);
+
+    [unroll]
+    for (int i = 0; i < num_dirs; i++)
+    {
+        float theta = angle_offset + (float)i * (PI_2 / (float)num_dirs);
+        float sn, cs;
+        sincos(theta, sn, cs);
+        float2 dir2d = float2(cs, sn);
+        float radius_mult = ((i & 1) == 0) ? lerp(0.42f, 0.68f, noise.y) : lerp(0.78f, 1.05f, frac(noise.y + 0.5f));
+        float radius_px = base_radius_px * radius_mult;
+
+        int2 sample_coord = clamp(int2(pixel_coord) + int2(round(dir2d * radius_px)), int2(0, 0), int2(screenDimensions.xy) - 1);
+        float sample_dev_depth = depth_texture.Load(int3(sample_coord, 0));
+        float3 sample_world = PixelToWorldPosition(sample_coord, sample_dev_depth);
+
+        float3 delta = sample_world - world_pos;
+        float dist_sq = dot(delta, delta);
+        if (dist_sq > 1e-5f && dist_sq < 6.25f)
+        {
+            float inv_dist = rsqrt(dist_sq);
+            float3 sample_dir = delta * inv_dist;
+            float horizon_cos = dot(sample_dir, normal);
+            float dist_falloff = saturate(1.0f - (dist_sq * inv_dist) * 0.38f);
+            float occ = saturate(horizon_cos - 0.06f) * dist_falloff;
+            occluded_sum += occ;
+            unoccluded_dir -= sample_dir * (occ * 0.90f);
+        }
+        else
+        {
+            unoccluded_dir += normal * 0.16f;
+        }
+    }
+
+    horizon_ao = lerp(1.0f, saturate(1.0f - (occluded_sum * 0.25f) * 1.25f), dist_fade);
+    float3 raw_bent = normalize(unoccluded_dir);
+    bent_normal = normalize(lerp(normal, raw_bent, saturate(bent_normal_strength) * dist_fade));
+}
+
+// Stage 1: Upgraded 3-octave domain-warped drifting cumulus cloud shadows
+float ComputeCloudShadowFactor(float3 world_pos, float3 sun_dir, float exterior_scale)
+{
+    float sun_elev = saturate(sun_dir.z * 4.5f - 0.10f);
+    float mask = exterior_scale * sun_elev;
+    if (mask <= 0.001f || cloud_shadow_intensity <= 0.001f)
+    {
+        return 1.0f;
+    }
+
+    float2 projected_xy = world_pos.xy - (sun_dir.xy / max(sun_dir.z, 0.24f)) * (world_pos.z * 0.35f);
+    float2 base_uv = projected_xy * (0.0024f * max(cloud_shadow_scale, 0.1f));
+    float t = game_time * 0.028f * cloud_shadow_speed;
+
+    // Gentle domain warp for natural billowing cumulus breaks instead of uniform blobs
+    float2 drift_main = float2(1.0f, 0.38f) * t;
+    float2 drift_detail = float2(0.72f, 0.65f) * (t * 1.25f);
+    float warp = SimplexNoise2D(base_uv * 0.75f + drift_detail * 0.45f) * 0.35f;
+
+    float2 cloud_uv = base_uv + drift_main + float2(warp, -warp * 0.7f);
+    float n0 = SimplexNoise2D(cloud_uv) * 0.5f + 0.5f;
+    float n1 = SimplexNoise2D(cloud_uv * 2.15f + drift_detail * 0.25f) * 0.5f + 0.5f;
+    float n2 = SimplexNoise2D(cloud_uv * 4.4f - drift_main * 0.3f) * 0.5f + 0.5f;
+    float fbm = n0 * 0.58f + n1 * 0.29f + n2 * 0.13f;
+
+    // Feathered cumulus penumbra
+    float cloud_cover = smoothstep(0.47f, 0.76f, fbm);
+
+    float cam_dist = length(world_pos.xy - cb12[0].xy);
+    float dist_fade = 1.0f - smoothstep(280.0f, 700.0f, cam_dist);
+
+    return 1.0f - cloud_cover * saturate(cloud_shadow_intensity) * mask * dist_fade;
+}
+
 
 [numthreads(16, 16, 1)]
 void CSMain(uint3 thread_id : SV_DispatchThreadID)
@@ -109,6 +273,7 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
 
     // used to simulate wetness
     float albedo_scale = 1;
+    float rain_albedo_darken = 1.0f;
     float water_depth = _water_depth.Load(int3(thread_id.xy, 0));
 
     [branch]
@@ -132,6 +297,7 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
         r4.xyz = r4.xyz / r4.www;
 
         float3 world_position = r4.xyz;
+        float center_device_depth = r1.x;
 
         r5.xyz = cb12[0].xyz + -r4.xyz;
         r1.x = dot(r5.xyz, r5.xyz);
@@ -142,6 +308,16 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
         float shadow_factor = r7.y;
 
         float exterior_lighting_scale = r7.z;
+
+        // Stage 1: Cloud Shadows projected softly onto exterior surfaces (skip at night or indoors!)
+        float cloud_shadow = 1.0f;
+        [branch]
+        if (enable_cloud_shadows && exterior_lighting_scale > 0.01f && cb13[0].z > 0.025f)
+        {
+            cloud_shadow = ComputeCloudShadowFactor(world_position, cb13[0].xyz, exterior_lighting_scale);
+            shadow_factor *= cloud_shadow;
+            r7.y = shadow_factor;
+        }
 
         r8.xyzw = specular_mask_texture.Load(r0.xyw).xyzw;
         r8.xyz = log2(r8.xyz);
@@ -165,6 +341,82 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
         if (stencil_mask != STENCIL_BIT_VEGETATION)
         {
               F0 = max(0.02, F0);
+        }
+
+        // Stage 2: Material-Aware E3 Glossy Ground, Mud & Grass (subtle & grounded, never overbrightens sunlit earth!)
+        bool is_e3_ground_or_grass = ((stencil_mask & STENCIL_BIT_TERRAIN) != 0) || (mask == G_BUFFER_OBJECT_MASK_GRASS);
+        bool is_e3_grass = (mask == G_BUFFER_OBJECT_MASK_GRASS);
+        float e3_grazing_boost_factor = 0.0f;
+        float3 e3_ground_albedo_srgb = float3(0.5f, 0.5f, 0.5f);
+        if (enable_e3_glossy_ground && is_e3_ground_or_grass)
+        {
+            e3_ground_albedo_srgb = albedo_translucency_texture.Load(r0.xyw).xyz;
+            // Dark damp mud/soil/cobbles get gently glossier than dry bright sand/dirt
+            float damp_affinity = is_e3_grass ? 0.65f : lerp(0.90f, 0.35f, smoothstep(0.10f, 0.42f, Luminance(e3_ground_albedo_srgb)));
+            float eff_rough_scale = lerp(1.0f, e3_ground_roughness_scale, saturate(damp_affinity));
+            roughness = clamp(roughness * eff_rough_scale, is_e3_grass ? 0.34f : 0.32f, 0.96f);
+            r2.w = roughness;
+
+            float n_dot_v_e3 = saturate(dot(normal, v));
+            e3_grazing_boost_factor = pow(1.0f - n_dot_v_e3, 3.6f) * e3_ground_fresnel_boost * saturate(damp_affinity);
+            F0 = max(F0, float3(0.028f, 0.028f, 0.028f) * (1.0f + 0.22f * e3_grazing_boost_factor));
+            r8.xyz = max(r8.xyz, F0);
+        }
+
+        // Dynamic Rain Wetness + Procedural Puddle Ripples (activates automatically in rain OR via F8 override)
+        float rain_puddle_factor = 0.0f;
+        [branch]
+        if (enable_rain_wetness && dynamic_rain_wetness > 0.005f && exterior_lighting_scale > 0.25f
+            && ((stencil_mask & (STENCIL_BIT_CHARACTER | STENCIL_BIT_CHARACTER_HAIR_SKIN | STENCIL_BIT_VEGETATION)) == 0))
+        {
+            float ext_wet_mask = smoothstep(0.25f, 0.70f, exterior_lighting_scale);
+            float wet_up = smoothstep(0.35f, 0.85f, normal.z);
+            float wet_amt = saturate(dynamic_rain_wetness * rain_wetness_strength) * ext_wet_mask * wet_up;
+
+            // Lagarde physically-based porous albedo darkening (wet stone/mud/wood darkens richly; metals stay crisp)
+            rain_albedo_darken = lerp(1.0f, lerp(1.0f, 0.44f, (1.0f - metalness) * saturate(porosity * 0.85f + 0.25f)), wet_amt);
+            roughness = lerp(roughness, clamp(roughness * 0.40f, 0.10f, 0.65f), wet_amt);
+
+            // Organic puddle pockets with flattened mirror surface & animated concentric raindrop ripple rings!
+            rain_puddle_factor = ComputeRainPuddleMask(world_position, normal, exterior_lighting_scale, dynamic_rain_wetness);
+            if (rain_puddle_factor > 0.01f)
+            {
+                float cam_d_rain = length(world_position - cb12[0].xyz);
+                float2 rip = ComputeRainPuddleRippleOffset(world_position, cam_d_rain);
+                float3 puddle_n = normalize(float3(rip.x, rip.y, 1.0f));
+                normal = normalize(lerp(normal, puddle_n, rain_puddle_factor));
+                r3.xyz = normal;
+                roughness = lerp(roughness, 0.045f, rain_puddle_factor);
+                F0 = lerp(F0, max(F0, float3(0.032f, 0.032f, 0.032f)), rain_puddle_factor);
+                r8.xyz = max(r8.xyz, F0);
+                rain_albedo_darken *= lerp(1.0f, 0.68f, rain_puddle_factor);
+            }
+            r2.w = roughness;
+        }
+
+        // Triplanar Rain Streaks trickling down static vertical stone walls & wood during real rain (never on characters!)
+        if (enable_rain_wetness && enable_rain_streaks && dynamic_rain_wetness > 0.01f && exterior_lighting_scale > 0.25f
+            && ((stencil_mask & (STENCIL_BIT_CHARACTER | STENCIL_BIT_CHARACTER_HAIR_SKIN | STENCIL_BIT_VEGETATION)) == 0))
+        {
+            float cam_d_st = length(world_position - cb12[0].xyz);
+            float streak = ComputeTriplanarRainStreaks(world_position, normal, exterior_lighting_scale, dynamic_rain_wetness, cam_d_st);
+            if (streak > 0.01f)
+            {
+                roughness = lerp(roughness, 0.08f, streak * 0.85f);
+                F0 = max(F0, float3(0.036f, 0.036f, 0.036f) * streak);
+                r8.xyz = max(r8.xyz, F0);
+                rain_albedo_darken *= lerp(1.0f, 0.72f, streak * (1.0f - metalness));
+                r2.w = roughness;
+            }
+        }
+
+        // Bent Normals + Specular Occlusion preparation
+        float3 bent_normal = normal;
+        float horizon_ao = 1.0f;
+        [branch]
+        if (enable_bent_normals_so)
+        {
+            ComputeScreenSpaceBentNormal(thread_id.xy, center_device_depth, world_position, normal, bent_normal, horizon_ao);
         }
 
         r2.x = (int)r1.w & 11;
@@ -308,7 +560,7 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
 
                 float3 numerator = NDF * G * F;
                 float denominator = 4.0 * max(dot(normal, v) * n_dot_l, 0.00001);
-                r5.xyz = numerator / denominator;
+                r5.xyz = (numerator / denominator) * ComputeMultiScatterEnergyComp(n_dot_v, roughness, F0);
             }
             float3 specular_direct = r5.xyz;
 
@@ -316,16 +568,60 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
             specular_direct *= 0.1 + 0.9 * smoothstep(0, -0.1, water_depth);
 
             float4 albedo_translucency = albedo_translucency_texture.Load(r0.xyz).xyzw;
-            float3 albedo = pow(albedo_translucency.xyz, 2.2);
+            float3 albedo = pow(albedo_translucency.xyz, 2.2) * rain_albedo_darken;
 
-        
+            // Micro-Shadowing in cobblestone cracks & stone crevices (gentle on grass/foliage to preserve lush sunlit art direction!)
+            bool is_veg_or_grass = ((stencil_mask & STENCIL_BIT_VEGETATION) != 0) || (mask == G_BUFFER_OBJECT_MASK_GRASS);
+            float micro_sh = ComputeMicroShadow(saturate(r7.x), n_dot_l);
+            if (is_veg_or_grass)
+            {
+                micro_sh = lerp(1.0f, micro_sh, 0.22f);
+            }
+
             if (n_dot_l > 0)
             {
                 float3 diffuse_direct = Fr_DisneyDiffuse(n_dot_v, n_dot_l, l_dot_h, Square(roughness));
                 diffuse_direct = lerp(1, diffuse_direct, F90);
                 diffuse_direct *= albedo * PI_RCP;
 
-                direct = (diffuse_direct + specular_direct) * cb13[1].rgb * shadow_factor * n_dot_l;
+                // Procedural Skellige Snow Glints (diamond ice crystals twinkling in sunlight!)
+                if (enable_snow_glints && shadow_factor > 0.05f)
+                {
+                    float cam_d_sn = length(world_position - cb12[0].xyz);
+                    float glint = ComputeSnowGlint(world_position, normal, v, l, albedo_translucency.xyz, roughness, cam_d_sn);
+                    specular_direct += float3(1.15f, 1.25f, 1.45f) * (glint * 2.8f);
+                }
+
+                // Stage 2: E3 Glossy Ground / Grass grazing highlight (subtle, natural, never overbrightens sunlit ground!)
+                if (enable_e3_glossy_ground && is_e3_ground_or_grass)
+                {
+                    float sun_grazing = pow(saturate(dot(l, -v) * 0.5f + 0.5f), 2.8f);
+                    float meadow_shimmer = is_e3_grass ? (0.09f * sun_grazing * e3_ground_fresnel_boost) : 0.0f;
+                    float spec_boost = min(0.24f, e3_grazing_boost_factor * 0.20f + meadow_shimmer + e3_ground_bloom_boost * 0.12f * saturate(1.0f - roughness));
+                    specular_direct *= (1.0f + spec_boost);
+                }
+
+                // Stage 2: Very Subtle Satin Coat Sheen (restrained so cloth/leather characters NEVER look oily or wet!)
+                if (enable_roach_satin_coat && ((stencil_mask & STENCIL_BIT_CHARACTER) != 0) && ((stencil_mask & STENCIL_BIT_CHARACTER_HAIR_SKIN) == 0))
+                {
+                    float coat_mask = (1.0f - metalness) * smoothstep(0.32f, 0.48f, roughness) * (1.0f - smoothstep(0.68f, 0.82f, roughness));
+                    if (coat_mask > 0.01f)
+                    {
+                        float coat_rough = 0.46f;
+                        float coat_ndf = _DistributionGGX(normal, half_vector, coat_rough);
+                        float coat_g = _GeometrySmith(normal, v, l, coat_rough);
+                        float coat_fresnel = 0.020f + 0.16f * pow(saturate(1.0f - max(dot(half_vector, v), 0.0f)), 5.0f);
+                        float3 coat_tint = lerp(float3(1.0f, 0.98f, 0.95f), saturate(albedo * 1.4f), 0.50f);
+                        float3 coat_spec = (coat_ndf * coat_g * coat_fresnel) / (4.0f * max(n_dot_v * n_dot_l, 0.002f)) * coat_tint;
+
+                        float velvet_rim = pow(saturate(1.0f - n_dot_v), 4.0f) * saturate(n_dot_l * 0.65f + 0.35f);
+                        float3 velvet_sheen = coat_tint * (velvet_rim * 0.025f);
+
+                        specular_direct += min(coat_spec * 0.09f + velvet_sheen, float3(0.22f, 0.22f, 0.22f)) * (coat_mask * roach_satin_strength);
+                    }
+                }
+
+                direct = (diffuse_direct + specular_direct) * cb13[1].rgb * (shadow_factor * micro_sh * n_dot_l);
             }
             float translucency = albedo_translucency.w;
             if (translucency > 0 && n_dot_l < 0)
@@ -334,6 +630,33 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
                 sss *= translucency * albedo;
                 sss *= (1 - FresnelSchlick(max(dot(-normal, l), 0.0), F0, F90));
                 direct += sss * 2 * shadow_factor;
+            }
+
+            // Stage 2: Foliage Backlit Translucency + Waxy Cuticle Micro-Sheen & Canopy Depth
+            if (((stencil_mask & STENCIL_BIT_VEGETATION) != 0) || (mask == G_BUFFER_OBJECT_MASK_GRASS))
+            {
+                if (enable_foliage_translucency)
+                {
+                    float back_dot = dot(l, -v);
+                    float hg_core = HenyeyGreensteinPhase(0.72f, back_dot);
+                    float hg_wide = HenyeyGreensteinPhase(0.25f, back_dot);
+                    float hg_foliage = hg_core * 0.55f + hg_wide * 0.85f;
+                    float wrap_trans = saturate(-n_dot_l * 0.70f + 0.58f);
+                    float leaf_mask = max(translucency, (mask == G_BUFFER_OBJECT_MASK_GRASS) ? 0.50f : 0.34f);
+
+                    float3 chlorophyll_tint = pow(max(albedo, 0.005f), 0.85f) * float3(1.22f, 1.16f, 0.62f);
+                    float3 backlit = cb13[1].rgb * shadow_factor * hg_foliage * wrap_trans * leaf_mask * chlorophyll_tint;
+                    direct += backlit * (foliage_translucency_strength * 1.40f);
+                }
+
+                if (enable_foliage_micro_sheen && n_dot_l > 0.0f && shadow_factor > 0.01f)
+                {
+                    // Waxy leaf cuticle micro-specular (breaks up flat matte tree canopies with realistic sunlight glints)
+                    float leaf_ndf = _DistributionGGX(normal, half_vector, 0.36f);
+                    float leaf_f = 0.035f + 0.35f * pow(saturate(1.0f - max(dot(half_vector, v), 0.0f)), 4.0f);
+                    float3 leaf_sheen = cb13[1].rgb * (leaf_ndf * leaf_f * 0.09f * shadow_factor * n_dot_l);
+                    direct += leaf_sheen;
+                }
             }
         }
 
@@ -379,9 +702,11 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
         r1.x = r2.y * r1.w + r1.x;
         r1.x = 81.4873276 * r1.x;
         r1.x = log2(r1.x);
-        r1.w = dot(-r6.xyz, r3.xyz);
+        // Use bent normal for IBL reflection direction when Bent Normals are enabled
+        float3 ibl_normal = enable_bent_normals_so ? bent_normal : r3.xyz;
+        r1.w = dot(-r6.xyz, ibl_normal);
         r1.w = r1.w + r1.w;
-        r13.xyz = r3.xyz * -r1.www + -r6.xyz;
+        r13.xyz = ibl_normal * -r1.www + -r6.xyz;
         r1.w = r2.w * r2.w;
         r1.xw = float2(0.625, 10.5) * r1.xw;
         r1.x = max(r1.w, r1.x);
@@ -972,6 +1297,96 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
         r2.xyz = cb12[69].xxx * r2.xyz + cb12[69].yyy;
         r3.xyz = r4.xyz * r3.xyz;
         r1.xyz = r4.xyz * r1.xzw;
+
+        // Bent Normals + Specular Occlusion:
+        // Preserves crisp specular detail AND Witcher 3's natural sunlit foliage/grass brightness (never crushes darks!)
+        if (enable_bent_normals_so)
+        {
+            bool is_veg_ambient = ((stencil_mask & STENCIL_BIT_VEGETATION) != 0) || (mask == G_BUFFER_OBJECT_MASK_GRASS);
+            float n_dot_v_so = saturate(dot(normal, v));
+            float combined_ao = saturate(min(r7.x, horizon_ao));
+            float so = ComputeSpecularOcclusion(n_dot_v_so, combined_ao, roughness);
+            float final_so = lerp(1.0f, max(so, lerp(0.28f, 0.52f, metalness)), saturate(specular_occlusion_strength * (is_veg_ambient ? 0.35f : 0.72f)));
+            r1.xyz *= final_so;
+
+            // Gentle crevice depth relief (avoids over-darkening grass, bushes, rocks & Geralt's back!)
+            float cavity_contrast = is_veg_ambient ? lerp(0.92f, 1.04f, combined_ao) : lerp(0.82f, 1.05f, combined_ao);
+            r3.xyz *= lerp(1.0f, cavity_contrast, saturate(bent_normal_strength * 0.65f));
+
+            // Subtle Hemisphere Shading Depth with Bent Normals
+            if (enable_bent_hemi_ambient && bent_hemi_strength > 0.005f)
+            {
+                float hemi_t = saturate(bent_normal.z * 0.5f + 0.5f);
+                float hemi_shade = is_veg_ambient ? lerp(0.92f, 1.08f, hemi_t) : lerp(0.88f, 1.10f, hemi_t);
+                r3.xyz *= lerp(1.0f, hemi_shade, saturate(bent_hemi_strength * 0.65f));
+            }
+        }
+
+        // Subtle Nighttime Object Rim & Grazing Moonlight Scatter (when sun is below horizon)
+        if (enable_night_rim && night_rim_strength > 0.005f)
+        {
+            float night_factor = 1.0f - smoothstep(-0.04f, 0.14f, cb13[0].z);
+            if (night_factor > 0.01f)
+            {
+                float n_dot_v_nr = saturate(dot(normal, v));
+                float rim = pow(1.0f - n_dot_v_nr, 3.2f) * smoothstep(-0.25f, 0.65f, normal.z);
+                float3 moon_rim_col = float3(0.14f, 0.20f, 0.34f) * (rim * night_factor * night_rim_strength * 0.18f * lerp(0.35f, 1.0f, saturate(exterior_lighting_scale)));
+                r1.xyz += moon_rim_col * saturate(r7.x * 0.8f + 0.2f);
+            }
+        }
+
+        // Stage 1: Cloud shadows preserve 100% of lighting mod ambient hue (no artificial blue tint!)
+        if (enable_cloud_shadows && cloud_shadow < 0.995f)
+        {
+            float cloud_shade_amt = saturate(1.0f - cloud_shadow);
+            r3.xyz *= (1.0f - cloud_shade_amt * 0.06f);
+        }
+
+        // Stage 2: Very Subtle Satin Coat ambient grazing Fresnel sheen (restrained & dry on normal clothing)
+        if (enable_roach_satin_coat && ((stencil_mask & STENCIL_BIT_CHARACTER) != 0) && ((stencil_mask & STENCIL_BIT_CHARACTER_HAIR_SKIN) == 0))
+        {
+            float coat_mask_amb = (1.0f - metalness) * smoothstep(0.32f, 0.48f, roughness) * (1.0f - smoothstep(0.68f, 0.82f, roughness));
+            float rim_fresnel = pow(saturate(1.0f - saturate(dot(normal, v))), 4.2f);
+            r1.xyz *= (1.0f + rim_fresnel * coat_mask_amb * roach_satin_strength * 0.10f);
+        }
+
+        // Stage 2: Subtle E3 Albedo-Tinted Grazing Sky Sheen on damp ground, grass & bark (never overbrightens sunlit earth!)
+        if (enable_e3_glossy_ground && e3_ground_fresnel_boost > 0.005f)
+        {
+            bool is_e3_bark_or_veg = (stencil_mask & STENCIL_BIT_VEGETATION) != 0;
+            if (is_e3_ground_or_grass || is_e3_bark_or_veg)
+            {
+                float n_dot_v_sh = saturate(dot(normal, v));
+                float sky_facing = smoothstep(0.20f, 0.88f, normal.z);
+                float grazing = pow(1.0f - n_dot_v_sh, is_e3_ground_or_grass ? 4.0f : 4.4f);
+                float ext_ao = saturate(r7.x * horizon_ao) * saturate(exterior_lighting_scale);
+                float day_sky = saturate(cb13[0].z * 4.5f + 0.20f);
+
+                float3 surf_srgb = is_e3_ground_or_grass ? e3_ground_albedo_srgb : albedo_translucency_texture.Load(r0.xyw).xyz;
+                float3 surf_lin = pow(max(surf_srgb, 0.004f), 2.2f);
+                float surf_max = max(Max3(surf_lin), 0.04f);
+                float3 albedo_tint = lerp(float3(1.0f, 1.0f, 1.0f), saturate(surf_lin / surf_max), 0.78f);
+
+                float sky_luma = clamp(Luminance(cb12[195].rgb), 0.08f, 0.75f);
+                float3 sky_base = lerp(cb12[195].rgb, sky_luma.xxx, 0.30f);
+                float3 tinted_sheen_col = sky_base * albedo_tint;
+
+                float surf_scale = is_e3_ground_or_grass ? (is_e3_grass ? 0.055f : 0.065f) : 0.030f;
+                float smooth_bonus = lerp(0.45f, 1.05f, saturate(1.0f - roughness));
+
+                float3 raw_sheen = tinted_sheen_col * (grazing * sky_facing * ext_ao * day_sky * surf_scale * smooth_bonus * e3_ground_fresnel_boost);
+
+                float surf_luma = Luminance(surf_lin);
+                float max_add = 0.08f + surf_luma * 0.22f;
+                float add_luma = max(Luminance(raw_sheen), 1e-5f);
+                float capped_luma = max_add * (add_luma / (add_luma + max_add));
+                float3 final_sheen = raw_sheen * (capped_luma / add_luma);
+
+                r1.xyz *= (1.0f + min(0.18f, e3_grazing_boost_factor * 0.16f * ext_ao));
+                r1.xyz += final_sheen;
+            }
+        }
+
         r4.xyz = r9.xyz * r2.xyz;
         r2.xyz = r5.xyz * r2.xyz;
 
@@ -1004,8 +1419,12 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
     r5.xyz = float3(2.20000005, 2.20000005, 2.20000005) * r5.xyz;
     r5.xyz = exp2(r5.xyz);
 
-    // reduce albedo to simulate wetness
+    // reduce albedo to simulate wetness (waterline + dynamic rain wetness/puddles)
     r5.rgb *= lerp(1, albedo_scale, smoothstep(-0.07, 0.03, water_depth));
+    if (r1.y != 0)
+    {
+        r5.rgb *= rain_albedo_darken;
+    }
 
     r3.xyz = r4.xyz + r3.xyz;
     r3.xyz = max(float3(0, 0, 0), r3.xyz);

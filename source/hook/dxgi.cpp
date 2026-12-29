@@ -1,6 +1,7 @@
 #include "hook.h"
 #include "rendering/rendering_interceptor.h"
 #include "rendering/gui.h"
+#include "rendering/nvidia_sdk.h"
 
 #include "external/detours.h"
 #include "external/imgui/imgui.h"
@@ -169,6 +170,26 @@ extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam
 LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
     const Configuration& config = w3::RenderingInterceptor::Get().GetConfiguration();
+    // Forward F2 -> hardware Grave/Tilde scan code (0x29) when menu is closed so BOTH F2 and ~ open Witcher 3's native debug console!
+    if (!show_menu && wParam == VK_F2)
+    {
+        if (uMsg == WM_KEYDOWN && (lParam & (1 << 30)) == 0)
+        {
+            INPUT inp = {};
+            inp.type = INPUT_KEYBOARD;
+            inp.ki.wScan = 0x29; // DIK_GRAVE (~)
+            inp.ki.dwFlags = KEYEVENTF_SCANCODE;
+            SendInput(1, &inp, sizeof(INPUT));
+        }
+        else if (uMsg == WM_KEYUP)
+        {
+            INPUT inp = {};
+            inp.type = INPUT_KEYBOARD;
+            inp.ki.wScan = 0x29; // DIK_GRAVE (~)
+            inp.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+            SendInput(1, &inp, sizeof(INPUT));
+        }
+    }
     if (uMsg == WM_KEYDOWN && wParam == VK_ESCAPE)
     {
         if (show_menu)
@@ -281,8 +302,15 @@ HRESULT Present(IDXGISwapChain* swap_chain, UINT sync_interval, UINT flags)
     int custom_vsync_interval = RenderingInterceptor::Get().GetConfiguration().v_sync_interval;
     sync_interval = custom_vsync_interval > 0 ? custom_vsync_interval : sync_interval;
 
+    NvidiaSdkManager::Get().EnsureReflexInitialized();
+    const Configuration& reflex_cfg = RenderingInterceptor::Get().GetConfiguration();
+    NvidiaSdkManager::Get().UpdateReflexConfig(reflex_cfg.reflex_mode, reflex_cfg.reflex_fps_limit);
+
+    NvidiaSdkManager::Get().ReflexPresentStart();
     HRESULT hr;
     CHECK_HR(Hooks::Call(Present)(swap_chain, sync_interval, flags));
+    NvidiaSdkManager::Get().ReflexPresentEnd();
+    NvidiaSdkManager::Get().ReflexSleepAndBeginFrame();
     return hr;
 }
 

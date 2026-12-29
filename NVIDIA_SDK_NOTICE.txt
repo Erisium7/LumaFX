@@ -1,0 +1,41 @@
+LumaFX — Third-Party & NVIDIA SDK Legal Notice
+================================================
+
+1. LumaFX and BlitzFX Source Code (MIT License)
+-----------------------------------------------
+All original BlitzFX source code (Copyright (c) 2024 Sven Lüpke) and all
+LumaFX additions/modifications (Copyright (c) 2026 Erisium7 / LumaFX
+Contributors) are distributed under the MIT License. See LICENSE for full
+terms.
+
+2. Precompiled Release Binaries & NVIDIA NGX SDK
+------------------------------------------------
+Precompiled LumaFX release builds (`d3d11.dll`) statically link the NVIDIA
+NGX SDK stub import library (`nvsdk_ngx_d.lib`) in object code format to
+provide optional DirectX 11 DLAA integration.
+
+Under the NVIDIA RTX SDKs License (Section 1(c) and Section 2):
+- The NGX SDK material is distributed solely as incorporated in object code
+  format into LumaFX, which provides material additional functionality
+  beyond the SDK itself (full shader replacement pipeline, world-space
+  SSILVB GI/AO, volumetric fog, Hi-Z SSR, local light PCSS, tonemappers,
+  Bokeh DoF, skin SSS, and more).
+- Required attribution:
+    NVIDIA DLSS / NGX SDK, Copyright (c) NVIDIA CORPORATION & AFFILIATES.
+    All rights reserved. Used under the NVIDIA RTX SDKs License.
+- The linked NVIDIA object code remains proprietary to NVIDIA Corporation
+  and is NOT relicensed under the MIT License. You may not reverse engineer,
+  decompile, disassemble, sublicense, or redistribute NVIDIA's proprietary
+  components independently.
+
+3. Files NOT Bundled
+--------------------
+- No NVIDIA SDK headers, import libraries (`nvsdk_ngx_d.lib`), or developer
+  tools are included in the LumaFX Git repository.
+- No `nvngx_dlss.dll` runtime binary is bundled in the Git repository or
+  in GitHub Releases. Users obtain `nvngx_dlss.dll` separately (for example
+  via LumaLaunch's DLSS tab or directly from NVIDIA). Without it, LumaFX
+  automatically falls back to BlitzFX TAA.
+- NVIDIA Reflex uses the system-installed `nvapi64.dll` from the user's
+  NVIDIA display driver loaded dynamically at runtime via LoadLibraryA.
+  No NVAPI SDK files are bundled or required to build LumaFX.

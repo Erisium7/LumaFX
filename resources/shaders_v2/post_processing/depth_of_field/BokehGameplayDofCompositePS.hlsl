@@ -48,7 +48,12 @@ void PSMain(
 
     float aspect_ratio = screenDimensions.y * screenDimensions.z;
     float intensity = enable_custom_gameplay_dof_params ? gameplay_dof_intensity : min(1, dof_intensity * gameplay_dof_intensity_scale);
-    float blur_scale = full_res_coc * intensity * 0.005;
+    if (enable_w2_cinematic_dof && enable_w2_dialogue_dof && is_cutscene)
+    {
+        intensity = max(intensity, w2_dialogue_dof_intensity);
+    }
+    float radius_mult = enable_w2_cinematic_dof ? w2_dof_creamy_strength : 1.0;
+    float blur_scale = full_res_coc * intensity * 0.005 * radius_mult;
     float4 upscaled_color_coc = 0;
     for (int i = 0; i < UPSCALE_SAMPLE_COUNT; i++)
     {

@@ -100,7 +100,141 @@ cbuffer _CustomFrameData
     float gameplay_dof_intensity_scale;
 
     bool enable_pbr_lighting;
+    int tonemap_mode;
+    bool is_cutscene;
+    bool has_underwater_fog_mask;
+
+    bool enable_w2_cinematic_dof;
+    float w2_dof_bokeh_boost;
+    float w2_dof_creamy_strength;
+    bool enable_w2_dialogue_dof;
+
+    float w2_dialogue_dof_intensity;
+    bool enable_bent_normals_so;
+    float bent_normal_strength;
+    float specular_occlusion_strength;
+
+    bool enable_mie_fog;
+    float mie_fog_anisotropy;
+    float mie_fog_intensity;
+    bool enable_cloud_shadows;
+
+    float3 mie_fog_warm_color;
+    float cloud_shadow_intensity;
+
+    float3 mie_fog_cool_color;
+    float cloud_shadow_scale;
+
+    float cloud_shadow_speed;
+    bool enable_e3_glossy_ground;
+    float e3_ground_roughness_scale;
+    float e3_ground_fresnel_boost;
+
+    float e3_ground_bloom_boost;
+    bool enable_foliage_translucency;
+    float foliage_translucency_strength;
+    bool enable_roach_satin_coat;
+
+    float roach_satin_strength;
+    bool enable_sssss;
+    float sssss_strength;
+    float sssss_radius;
+
+    bool enable_cas;
+    float cas_sharpening;
+    float2 dlaa_jitter_pixels;
+
+    float w2_dialogue_min_focus_distance;
+    bool enable_ssilvb;
+    float ssilvb_gi_intensity;
+    float ssilvb_ao_strength;
+
+    float ssilvb_multi_bounce;
+    float ssilvb_radius;
+    int ssilvb_debug_view;
+    bool enable_volumetric_fog;
+
+    float volumetric_fog_intensity;
+    float volumetric_fog_anisotropy;
+    float volumetric_fog_height_falloff;
+    float volumetric_fog_local_lights;
+
+    bool enable_haircard_upgrade;
+    float haircard_shine_strength;
+    float haircard_ao_strength;
+    bool enable_foliage_micro_sheen;
+
+    bool enable_hiz_ssr;
+    float hiz_ssr_intensity;
+    float hiz_ssr_max_roughness;
+    float hiz_ssr_thickness;
+
+    bool enable_rain_wetness;
+    float rain_wetness_strength;
+    float rain_puddle_coverage;
+    float rain_ripple_intensity;
+
+    float dynamic_rain_wetness;
+    bool enable_local_pcss;
+    float local_pcss_strength;
+    float local_pcss_softness;
+
+    bool enable_aerial_perspective;
+    float aerial_perspective_strength;
+    float aerial_rayleigh_strength;
+    float aerial_height_falloff;
+
+    bool enable_auto_exposure;
+    float auto_exposure_speed_up;
+    float auto_exposure_speed_down;
+    bool enable_local_tonemapping;
+
+    float local_tonemap_shadows;
+    float local_tonemap_highlights;
+    bool enable_purkinje;
+    float purkinje_strength;
+
+    bool enable_debanding;
+    bool enable_heat_haze;
+    float heat_haze_strength;
+    bool enable_e3_senses_fire;
+
+    float e3_senses_fire_strength;
+    bool enable_long_range_sss;
+    bool enable_micro_shadowing;
+    float micro_shadow_strength;
+
+    bool enable_multiscatter_ggx;
+    bool enable_bent_hemi_ambient;
+    float bent_hemi_strength;
+    bool enable_night_rim;
+
+    float night_rim_strength;
+    bool enable_snow_glints;
+    float snow_glint_strength;
+    bool enable_rain_streaks;
+
+    float rain_streak_strength;
+    bool enable_valley_fog;
+    float valley_fog_density;
+    float valley_fog_height_offset;
+
+    bool enable_physical_sky;
+    float physical_sky_strength;
+    bool enable_shallow_water_abs;
+    float shallow_water_abs_strength;
+
+    bool enable_e3_bloom_shaping;
+    float e3_bloom_threshold;
+    float e3_bloom_knee;
+    float e3_fog_color_split;
 }
+
+#define TONEMAP_MODE_VANILLA 0
+#define TONEMAP_MODE_BLITZFX 1
+#define TONEMAP_MODE_AGX 2
+#define TONEMAP_MODE_GT 3
+#define TONEMAP_MODE_KHRONOS_PBR_NEUTRAL 4
 
 #define DEBUG_VIEW_MODE_OFF 0
 #define DEBUG_VIEW_MODE_DEPTH 1

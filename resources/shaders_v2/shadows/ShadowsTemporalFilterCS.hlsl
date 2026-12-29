@@ -54,19 +54,28 @@ void CSMain( uint3 thread_id : SV_DispatchThreadID )
     }
 
     float scene_depth = DeviceToSceneDepth(device_depth);
+    uint stencil_bits = _g_buffer_stencil.Load(int3(thread_id.xy, 0)).y;
+    bool is_character = (stencil_bits & (STENCIL_BIT_CHARACTER | STENCIL_BIT_CHARACTER_HAIR_SKIN)) != 0;
+
     float4 previous_scene_depth_4 = previous_scene_depth.GatherRed(_linear_sampler, history_tex_coord);
     float4 history_shadow_4 = history_shadow_mask.GatherRed(_linear_sampler, history_tex_coord);
+    float bilateral_scale = is_character ? 24.0f : 12.0f;
     [unroll]
     for (int i = 0; i < 4; i++)
     {
-        // need to use abs here because otherwise the backgound shadow will bleed onto the foreground
-        float bilateral_weight = saturate(1 - 10 * abs(scene_depth - previous_scene_depth_4[i]));
+        // need to use abs here because otherwise the background shadow will bleed onto the foreground
+        float bilateral_weight = saturate(1.0f - bilateral_scale * abs(scene_depth - previous_scene_depth_4[i]));
         history_shadow_4[i] = lerp(current_shadow, history_shadow_4[i], bilateral_weight);
     }
     float history_shadow = InterpolateGatheredBilinear(history_shadow_4, history_tex_coord, screenDimensions.xy);
 
     history_shadow = clamp(history_shadow, neighbor_min, neighbor_max);
 
-    float alpha = Alpha(0.2);
+    // Skinned characters lack per-bone motion vectors -> converge much faster to prevent smeared/noisy face & armor shadows
+    float alpha = is_character ? Alpha(0.035f) : Alpha(0.18f);
+    if (is_camera_cut)
+    {
+        alpha = 0.0f;
+    }
     current_cascade_shadow_mask[thread_id.xy] = lerp(current_shadow, history_shadow, alpha);
 }

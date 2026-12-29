@@ -89,10 +89,13 @@ float3 RCAS(int2 pos)
     float lobeG = max(-hitMinG, hitMaxG);
     float lobeB = max(-hitMinB, hitMaxB);
     float lobe = max(-FSR_RCAS_LIMIT, min(Max3(float3(lobeR, lobeG, lobeB)), 0.0)) * CAS_SHARPENING_SCALE;
-    // Apply noise removal.
+    // Apply noise removal and anti-ringing damping on extreme high-contrast silhouette edges (e.g. branches against sky)
 #ifdef FSR_RCAS_DENOISE
     lobe *= nz;
 #endif
+    float ring_span = AMax3H1(AMax3H1(bL, dL, eL), fL, hL) - AMin3H1(AMin3H1(bL, dL, eL), fL, hL);
+    float anti_halo = lerp(1.0, 0.55, smoothstep(0.65, 1.35, ring_span));
+    lobe *= anti_halo;
     // Resolve, which needs the medium precision rcp approximation to avoid visible tonality changes.
     float rcpL = rcp(4.0 * lobe + 1.0);
     float pixR = (lobe * bR + lobe * dR + lobe * hR + lobe * fR + eR) * rcpL;

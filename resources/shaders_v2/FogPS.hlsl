@@ -79,9 +79,13 @@ float4 PSMain(in VS_OUTPUT Input) : SV_Target0
         outColor = ApplyFog(colorHDR, fog);
 
         // remove fog below the water surface
-        float water_depth = _water_depth.Load(ssPosition);
-        float mask = underwater_post_process_mask.SampleLevel(_linear_sampler, Input.Texcoords, 0);
-        outColor = lerp(outColor, colorHDR, saturate(water_depth * 100 * mask));
+        [branch]
+        if (has_underwater_fog_mask)
+        {
+            float water_depth = _water_depth.Load(ssPosition);
+            float mask = underwater_post_process_mask.SampleLevel(_linear_sampler, Input.Texcoords, 0).x;
+            outColor = lerp(outColor, colorHDR, saturate(water_depth * 100 * mask));
+        }
     }
     
     return float4(outColor, 1.0);

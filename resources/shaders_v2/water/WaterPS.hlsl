@@ -98,7 +98,7 @@ float3 SuperSampleT5(float2 uv, out float z_variance)
 }
 
 #define DRAG_MULT 0.036
-#define ITERATIONS_NORMAL 20
+#define ITERATIONS_NORMAL 12
 
 
 float4 wavedx(float2 position, float2 direction, float speed, float frequency, float time, float flatness, float height)
@@ -1126,6 +1126,19 @@ void PSMain(
 
         o0.rgb *= 1 - view_fresnel * normal_variance_scale;
         o0.rgb += sun_reflection * surface_shadow_factor;
+
+        // E3 2014 Crookback Bog Silvery-White Grazing Sky Reflections on shallow water & wave crests (even under trees!)
+        if (enable_e3_glossy_ground && e3_ground_fresnel_boost > 0.005f)
+        {
+            float n_dot_v_w = saturate(dot(normal, view_vector));
+            float crest_grazing = pow(1.0f - n_dot_v_w, 3.0f);
+            float crest_slope = smoothstep(0.15f, 0.85f, saturate(1.0f - normal.z) * 4.5f + crest_grazing * 0.65f);
+            float sky_luma_w = clamp(Luminance(skyColorHorizon.rgb), 0.12f, 1.20f);
+            float3 white_water_sheen = lerp(skyColorHorizon.rgb, sky_luma_w.xxx * 1.22f, 0.72f);
+            float day_w = saturate(directional_light_direction.z * 4.5f + 0.25f);
+            o0.rgb += white_water_sheen * (crest_grazing * crest_slope * delta * fog_attentuation * day_w * 0.42f * e3_ground_fresnel_boost);
+        }
+
         o0.rgb = lerp(surface_behind_water, o0.rgb, delta);
 
         // apply less fog when the reflection is strong

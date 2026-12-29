@@ -1,5 +1,6 @@
 #include "rendering_interceptor.h"
 #include "gui.h"
+#include "nvidia_sdk.h"
 
 #include "external/imgui/imgui.h"
 #include "external/imgui/imgui_curve.h"
@@ -20,6 +21,7 @@ void RenderingInterceptor::Initialize(ID3D11Device* d3d_device, ID3D11DeviceCont
     LOG(INFO) << "Initializing Blitz Renderer" << std::endl;
 
     D3DInterface::Initialize(d3d_device, d3d_context);
+    NvidiaSdkManager::Get().Initialize(d3d_device, d3d_context);
     _rendering_engine.Initialize();
 
     _custom_frame_data_cbuffer.Create(true);
@@ -37,12 +39,14 @@ void RenderingInterceptor::Terminate()
     _velocity_g_buffer.Release();
     _custom_frame_data_cbuffer.Release();
     _rendering_engine.Terminate();
+    NvidiaSdkManager::Get().Terminate();
 }
 void RenderingInterceptor::OnResize(int width, int height)
 {
     _resolution = {width, height};
     if (_initialized)
     {
+        NvidiaSdkManager::Get().OnResize(width, height);
         _rendering_engine.OnResize(width, height);
 
         _velocity_g_buffer.Release();
@@ -194,7 +198,8 @@ void RenderingInterceptor::OnSetRenderTargets(ID3D11DeviceContext* d3d_context, 
         _is_after_first_g_buffer_pass = true;
         _g_buffer_bind_count++;
 
-        if (_is_before_lighting && _g_buffer_bind_count >= 2 && _rendering_engine.GetConfiguration().anti_aliasing_method == ANTI_ALIASING_METHOD_TAA)
+        const int aa_method = _rendering_engine.GetConfiguration().anti_aliasing_method;
+        if (_is_before_lighting && _g_buffer_bind_count >= 2 && (aa_method == ANTI_ALIASING_METHOD_TAA || aa_method == ANTI_ALIASING_METHOD_DLAA))
         {
             ID3D11RenderTargetView* rtvs[4];
             rtvs[0] = render_target_views[0];
@@ -227,10 +232,9 @@ bool RenderingInterceptor::BindReplacementShader(const ID3D11DeviceChild* d3d_sh
         if (
             (!((replacement_shader.condition & REPLACEMENT_SHADER_CONDITION_WATER_ENABLED) != 0) || _rendering_engine
                                                                                                     .GetConfiguration().enable_water)
-            && (!((replacement_shader.condition & REPLACEMENT_SHADER_CONDITION_TAA_ENABLED) != 0) || _rendering_engine
-                                                                                                     .GetConfiguration().
-                                                                                                     anti_aliasing_method ==
-                ANTI_ALIASING_METHOD_TAA)
+            && (!((replacement_shader.condition & REPLACEMENT_SHADER_CONDITION_TAA_ENABLED) != 0)
+                || _rendering_engine.GetConfiguration().anti_aliasing_method == ANTI_ALIASING_METHOD_TAA
+                || _rendering_engine.GetConfiguration().anti_aliasing_method == ANTI_ALIASING_METHOD_DLAA)
             && (!((replacement_shader.condition & REPLACEMENT_SHADER_CONDITION_CUSTOM_VANILLA_DOF_ENABLED) != 0) || _rendering_engine
                 .GetConfiguration().gameplay_dof_blur_type == DEPTH_OF_FIELD_BLUR_TYPE_VANILLA)
         )
@@ -431,9 +435,8 @@ void RenderingInterceptor::VSSetContantBuffers(ID3D11DeviceContext* d3d_context,
 {
     d3d_context->VSSetConstantBuffers(start_slot, num_buffers, constant_buffers);
 
-    if (_is_after_first_g_buffer_pass && _is_before_lighting && num_buffers == 1 && _rendering_engine
-                                                                                    .GetConfiguration().anti_aliasing_method ==
-        ANTI_ALIASING_METHOD_TAA)
+    const int aa_method_vs = _rendering_engine.GetConfiguration().anti_aliasing_method;
+    if (_is_after_first_g_buffer_pass && _is_before_lighting && num_buffers == 1 && (aa_method_vs == ANTI_ALIASING_METHOD_TAA || aa_method_vs == ANTI_ALIASING_METHOD_DLAA))
     {
         if (start_slot == 3)
         {
@@ -546,17 +549,20 @@ void RenderingInterceptor::DrawIndexedInstanced(ID3D11DeviceContext* d3d_context
     case RedVertexShaderId::FOLIAGE_2:
     case RedVertexShaderId::TREE_BILLBOARD:
     case RedVertexShaderId::GRASS:
-        // TODO: bind velocity buffer here
-        if (_rendering_engine.GetConfiguration().anti_aliasing_method == ANTI_ALIASING_METHOD_TAA)
         {
-            ComPtr<ID3D11Buffer> wind_dynamics_cb;
-            d3d_context->VSGetConstantBuffers(3, 1, wind_dynamics_cb.GetAddressOf());
-            auto iterator = _wind_dynamics_cbuffer_map.find(wind_dynamics_cb.Get());
-            if (iterator == _wind_dynamics_cbuffer_map.end())
+            // TODO: bind velocity buffer here
+            const int aa_method_inst = _rendering_engine.GetConfiguration().anti_aliasing_method;
+            if (aa_method_inst == ANTI_ALIASING_METHOD_TAA || aa_method_inst == ANTI_ALIASING_METHOD_DLAA)
             {
-                auto* cbuffer = new ConstantBuffer<WindDynamicsCB>;
-                cbuffer->Create(true);
-                _wind_dynamics_cbuffer_map[wind_dynamics_cb.Get()] = cbuffer;
+                ComPtr<ID3D11Buffer> wind_dynamics_cb;
+                d3d_context->VSGetConstantBuffers(3, 1, wind_dynamics_cb.GetAddressOf());
+                auto iterator = _wind_dynamics_cbuffer_map.find(wind_dynamics_cb.Get());
+                if (iterator == _wind_dynamics_cbuffer_map.end())
+                {
+                    auto* cbuffer = new ConstantBuffer<WindDynamicsCB>;
+                    cbuffer->Create(true);
+                    _wind_dynamics_cbuffer_map[wind_dynamics_cb.Get()] = cbuffer;
+                }
             }
         }
         break;

@@ -87,15 +87,28 @@ void CSMain(uint3 thread_id : SV_DispatchThreadID)
 
     float aspect_ratio = screenDimensions.y * screenDimensions.z;
     float intensity = enable_custom_gameplay_dof_params ? gameplay_dof_intensity : min(1, dof_intensity * gameplay_dof_intensity_scale);
-    float blur_scale = coc * intensity * 0.01;
+    if (enable_w2_cinematic_dof && enable_w2_dialogue_dof && is_cutscene)
+    {
+        intensity = max(intensity, w2_dialogue_dof_intensity);
+    }
+    float radius_mult = enable_w2_cinematic_dof ? w2_dof_creamy_strength : 1.0;
+    float blur_scale = coc * intensity * 0.01 * radius_mult;
     for (int i = 0; i < DOF_SAMPLE_COUNT; i++)
     {
         float2 offset = disc_kernel[i].xy * blur_scale;
         offset.x *= aspect_ratio;
         float2 tex_coord = center_tex_coord + offset;
         float4 dof_sample = half_res_color_coc_texture.SampleLevel(_linear_sampler, tex_coord, 0);
-        accumulated_color_coc.rgb += dof_sample * dof_sample.a;
-        accumulated_color_coc.a += dof_sample.a * dof_sample.a;
+        float sample_weight = dof_sample.a;
+        if (enable_w2_cinematic_dof)
+        {
+            // Bright circular Witcher 2 bokeh discs via specular highlight luminance weighting
+            float luma = Luminance(dof_sample.rgb);
+            float bokeh_highlight = 1.0 + w2_dof_bokeh_boost * smoothstep(0.45, 2.2, luma);
+            sample_weight *= bokeh_highlight;
+        }
+        accumulated_color_coc.rgb += dof_sample.rgb * sample_weight;
+        accumulated_color_coc.a += sample_weight * dof_sample.a;
     }
 
     if (accumulated_color_coc.a > 0.001)

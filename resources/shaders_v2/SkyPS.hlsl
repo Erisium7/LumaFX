@@ -324,8 +324,43 @@ void PSMain(
     r0.rgb += aurora_texture.SampleLevel(_linear_sampler, tex_coord, 0) * pow(star_scale, 20);
 
     r1.xyz = r3.xyz + -r0.xyz;
-    o0.xyz = r3.www * r1.xyz + r0.xyz;
+    float3 final_sky = r3.www * r1.xyz + r0.xyz;
 
+    // Physical Atmospheric Sky (Rayleigh + Mie) 100% Faithful to Lighting Mod .env Sky & Sun Colors!
+    [branch]
+    if (enable_physical_sky && physical_sky_strength > 0.005f)
+    {
+        float3 sun_dir = normalize(cb12[38].xyz);
+        float sun_elev = sun_dir.z;
+        float day_vis = saturate(sun_elev * 5.0f + 0.15f);
+
+        float cos_t = clamp(dot(view_direction, sun_dir), -1.0f, 1.0f);
+        float up_z = saturate(view_direction.z);
+
+        // Optical air mass curve smooths zenith->horizon gradient using the lighting mod's OWN skyColor & skyColorHorizon!
+        float r_phase = 0.75f * (1.0f + cos_t * cos_t);
+        float g_mie = 0.80f;
+        float mie_p = (1.0f - g_mie * g_mie) / (4.0f * PI * pow(max(1.0f + g_mie * g_mie - 2.0f * g_mie * cos_t, 0.005f), 1.5f));
+        float mie_glow = saturate(mie_p * 0.18f);
+
+        float3 env_zenith = max(cb12[194].rgb, final_sky * 0.85f);
+        float3 env_horiz  = max(cb12[195].rgb, final_sky * 0.85f);
+        float3 env_sun_h  = max(cb12[196].rgb, env_horiz);
+
+        // Preserve exact luminance of lighting mod sky while applying physical Rayleigh horizon gradient + Mie sun halo
+        float env_luma = max(Luminance(final_sky), 0.04f);
+        float3 phys_grad = lerp(env_horiz, env_zenith, saturate(pow(up_z, 0.52f))) * lerp(0.92f, 1.08f, r_phase * 0.5f);
+        float grad_luma = max(Luminance(phys_grad), 0.04f);
+        phys_grad *= (env_luma / grad_luma);
+
+        // Subtle Mie solar aureole in the lighting mod's own sun horizon color
+        phys_grad += env_sun_h * (mie_glow * 0.35f * day_vis);
+
+        float blend = saturate(physical_sky_strength * 0.45f) * day_vis;
+        final_sky = lerp(final_sky, phys_grad, blend);
+    }
+
+    o0.xyz = final_sky;
     o0.w = 1;
     return;
 }

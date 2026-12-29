@@ -5,10 +5,28 @@
 
 #include "DirectXMath.h"
 #include "pipeline_state_manager.h"
+#include "nvidia_sdk.h"
 
 using namespace w3;
 using namespace DirectX;
 using namespace Microsoft::WRL;
+
+namespace
+{
+float HaltonSequence(uint32_t index, uint32_t base)
+{
+    float result = 0.0f;
+    float f = 1.0f / static_cast<float>(base);
+    uint32_t i = index;
+    while (i > 0)
+    {
+        result += f * static_cast<float>(i % base);
+        i /= base;
+        f /= static_cast<float>(base);
+    }
+    return result;
+}
+}
 
 
 float FresnelSchlick(float cosTheta, float F0)
@@ -40,6 +58,7 @@ void RenderingEngine::Terminate()
     _shadow_renderer.Terminate();
 
     _responsive_aa_mask.Release();
+    _hairworks_mask.Release();
     _aurora_texture_0.Release();
     _aurora_texture_1.Release();
 }
@@ -52,6 +71,8 @@ void RenderingEngine::OnResize(int width, int height)
 
     _responsive_aa_mask.Release();
     _responsive_aa_mask.Create(width, height);
+    _hairworks_mask.Release();
+    _hairworks_mask.Create(width, height);
 
     _aurora_texture_0.Release();
     _aurora_texture_0.Create(width / 2, height / 2);
@@ -60,18 +81,33 @@ void RenderingEngine::OnResize(int width, int height)
 }
 void RenderingEngine::OnUpdateConstantBuffer(GameFrameData* data)
 {
-    if (data->projection_matrix._31 > 0)
+    // Read Witcher 3's ACTUAL applied projection jitter so DLAA/TAA & vegetation stay 100% locked to rendered geometry
+    if (_resolution.x > 0 && _resolution.y > 0
+        && (std::fabs(data->projection_matrix._31) > 1e-7f || std::fabs(data->projection_matrix._32) > 1e-7f))
     {
-        _taa_jitter = {0.5f / _resolution.x, -0.5f / _resolution.y};
+        if (data->projection_matrix._31 > 0)
+        {
+            _taa_jitter = {0.5f / _resolution.x, -0.5f / _resolution.y};
+        }
+        else
+        {
+            _taa_jitter = {-0.5f / _resolution.x, 0.5f / _resolution.y};
+        }
+        // Exact pixel-space jitter offset matching Witcher 3's projection matrix translation (clamped to [-0.5, 0.5])
+        float jx_px = std::clamp(-0.5f * data->projection_matrix._31 * static_cast<float>(_resolution.x), -0.5f, 0.5f);
+        float jy_px = std::clamp( 0.5f * data->projection_matrix._32 * static_cast<float>(_resolution.y), -0.5f, 0.5f);
+        _custom_frame_data_cbuffer->dlaa_jitter_pixels = { jx_px, jy_px };
     }
     else
     {
-        _taa_jitter = {-0.5f / _resolution.x, 0.5f / _resolution.y};
+        _taa_jitter = { 0.0f, 0.0f };
+        _custom_frame_data_cbuffer->dlaa_jitter_pixels = { 0.0f, 0.0f };
     }
     _custom_frame_data_cbuffer->taa_jitter = _taa_jitter;
 
     // create our own unjittered view projection matrix
     float fov = atanf(1.0f / data->projection_matrix._22) * 2;
+    _current_fov_deg = fov * (180.0f / 3.1415926535f);
     float aspect_ratio = data->screen_width / data->screen_height;
     // hardcode near plane to avoid flickering
     // because the near plane is dynamically adjusted by the game based on the camera's distance to the clostest object
@@ -204,8 +240,9 @@ void RenderingEngine::OnUpdateConstantBuffer(GameLightingData* data)
 }
 void RenderingEngine::OnUpdateConstantBuffer(FrameCB* data)
 {
-    if (_configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_VANILLA_PLUS || _configuration.anti_aliasing_method ==
-        ANTI_ALIASING_METHOD_TAA)
+    if (_configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_VANILLA_PLUS
+        || _configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_TAA
+        || _configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_DLAA)
     {
         // apply temporal AA jitter to vegetation
         XMMATRIX projection_matrix = XMLoadFloat4x4(&data->projection_matrix);
@@ -290,8 +327,27 @@ bool RenderingEngine::OnDraw(RedShaderBinding red_shader_binding, UINT vertex_co
                                                                         ? _configuration.cinematic_border_cutscene
                                                                         : _configuration.cinematic_border_gameplay);
             }
-            _custom_frame_data_cbuffer->is_camera_cut = IsCameraCut(_current_camera_position, _previous_camera_position,
-                                                                    _current_camera_direction, _previous_camera_direction);
+            bool is_cam_cut = IsCameraCut(_current_camera_position, _previous_camera_position,
+                                          _current_camera_direction, _previous_camera_direction);
+            _custom_frame_data_cbuffer->is_camera_cut = is_cam_cut;
+
+            // Zero-delay cutscene exit detection for Dialogue DoF:
+            // Witcher 3 fades dialogue lights out over ~3s after returning to gameplay, so _is_cutscene lags!
+            // Also disable tight dialogue blur on wide gameplay/establishing FOVs (>=56 deg).
+            if (!_is_cutscene || _current_fov_deg >= 56.0f)
+            {
+                _dialogue_dof_active = false;
+            }
+            else if (!_prev_is_cutscene)
+            {
+                _dialogue_dof_active = true;
+            }
+            else if (is_cam_cut && _current_fov_deg >= 52.0f)
+            {
+                _dialogue_dof_active = false;
+            }
+            _prev_is_cutscene = _is_cutscene;
+            _custom_frame_data_cbuffer->is_cutscene = _dialogue_dof_active ? 1u : 0u;
             _custom_frame_data_cbuffer.UploadBuffer();
             _shadow_renderer.RenderDirectionalShadows(_configuration.enable_contact_shadows);
             return true;
@@ -301,12 +357,20 @@ bool RenderingEngine::OnDraw(RedShaderBinding red_shader_binding, UINT vertex_co
         _pipeline_state_manager.BindShader("HairWorksPS"_id);
         _pipeline_state_manager.BindResourcesForCurrentShaders();
         return false;
+    case RedPixelShaderId::HAIRWORKS_POST_RESOLVE:
+        CaptureHairworksMask(d3d_context);
+        return false;
     case RedPixelShaderId::FOG:
-        if (_apply_underwater_fog_mask)
+        if (_apply_underwater_fog_mask || _configuration.enable_mie_fog)
         {
+            _custom_frame_data_cbuffer->has_underwater_fog_mask = _apply_underwater_fog_mask ? 1u : 0u;
+            _custom_frame_data_cbuffer.UploadBuffer();
             _pipeline_state_manager.BindShader("FogPS"_id);
             _pipeline_state_manager.BindResourcesForCurrentShaders();
-            _pipeline_state_manager.SetShaderResourceView(_underwater_post_process_mask.Get(), SHADER_TYPE_PIXEL, 64);
+            if (_apply_underwater_fog_mask && _underwater_post_process_mask)
+            {
+                _pipeline_state_manager.SetShaderResourceView(_underwater_post_process_mask.Get(), SHADER_TYPE_PIXEL, 64);
+            }
         }
         d3d_context->Draw(vertex_count, start_vertex_location);
         if (_configuration.enable_water)
@@ -331,9 +395,34 @@ bool RenderingEngine::OnDraw(RedShaderBinding red_shader_binding, UINT vertex_co
             }
             bool do_motion_blur = _configuration.enable_motion_blur && !_custom_frame_data_cbuffer->is_camera_cut;
             bool do_taa = _configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_TAA;
-            bool do_bloom = _configuration.bloom_scattering > 0.0001 || _configuration.enable_refractive_raindrops;
+            bool do_dlaa = _configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_DLAA;
+            bool do_ssilvb = _configuration.enable_ssilvb && !_is_inventory;
+            bool do_hiz_ssr = _configuration.enable_hiz_ssr && !_is_inventory && _configuration.hiz_ssr_intensity > 0.001f;
+            bool do_local_pcss = _configuration.enable_local_pcss && !_is_inventory && _configuration.local_pcss_strength > 0.001f;
+            bool do_volfog = _configuration.enable_volumetric_fog && !_is_inventory && _configuration.volumetric_fog_intensity > 0.001f;
+            bool do_heat_haze_or_senses = !_is_inventory && (
+                (_configuration.enable_heat_haze && _configuration.heat_haze_strength > 0.001f) ||
+                (_configuration.enable_e3_senses_fire && _configuration.e3_senses_fire_strength > 0.001f));
+            bool do_auto_exposure = _configuration.enable_auto_exposure && !_is_inventory;
+            bool do_local_tonemap = _configuration.enable_local_tonemapping && !_is_inventory
+                && (_configuration.local_tonemap_shadows > 0.001f || _configuration.local_tonemap_highlights > 0.001f);
+            bool do_sssss = _configuration.enable_sssss && !_is_inventory && _configuration.sssss_strength > 0.001f;
+            bool do_w2_dof = _configuration.gameplay_dof_blur_type == DEPTH_OF_FIELD_BLUR_TYPE_BOKEH
+                && _configuration.enable_w2_cinematic_dof
+                && !_is_inventory
+                && ((_dialogue_dof_active && _configuration.enable_w2_dialogue_dof && _configuration.w2_dialogue_dof_intensity > 0.001f)
+                    || (!_dialogue_dof_active && _configuration.gameplay_dof_intensity > 0.001f));
+            bool do_bloom = _configuration.bloom_scattering > 0.0001f || _configuration.enable_refractive_raindrops
+                || (_configuration.enable_e3_glossy_ground && _configuration.e3_ground_bloom_boost > 0.01f);
 
-            _post_processing_renderer.HdrPostProcess(d3d_context, do_motion_blur, tonemap_shader_index, do_bloom, do_taa);
+            _post_processing_renderer.HdrPostProcess(
+                d3d_context, do_motion_blur, tonemap_shader_index, do_bloom, do_taa, do_dlaa, do_sssss, do_w2_dof,
+                do_ssilvb, do_hiz_ssr, do_local_pcss, do_volfog, do_heat_haze_or_senses, do_auto_exposure, do_local_tonemap,
+                _custom_frame_data_cbuffer->dlaa_jitter_pixels.x,
+                _custom_frame_data_cbuffer->dlaa_jitter_pixels.y,
+                _custom_frame_data_cbuffer->is_camera_cut != 0,
+                static_cast<float>(_frame_time * 1000.0),
+                _configuration.ssilvb_debug_view);
             if (!_enabled_water_shader_this_frame)
             {
                 _is_water_shader_active = false;
@@ -342,9 +431,10 @@ bool RenderingEngine::OnDraw(RedShaderBinding red_shader_binding, UINT vertex_co
         _water_renderer.ClearWaterBuffers(d3d_context);
         return true;
     case RedPixelShaderId::ANTI_ALIASING:
-        if (_configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_TAA)
+        if (_configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_TAA
+            || _configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_DLAA)
         {
-            if (_custom_frame_data_cbuffer->sharpening > 0)
+            if (_custom_frame_data_cbuffer->sharpening > 0.001f)
             {
                 _pipeline_state_manager.BindShader("SharpenPS"_id);
                 _pipeline_state_manager.BindResourcesForCurrentShaders();
@@ -354,9 +444,42 @@ bool RenderingEngine::OnDraw(RedShaderBinding red_shader_binding, UINT vertex_co
                 _pipeline_state_manager.BindShader("BlitPS"_id);
             }
         }
+        else if (_configuration.enable_cas && _configuration.cas_sharpening > 0.001f)
+        {
+            // Run original Vanilla/Vanilla+ AA pass first, then apply pre-HUD FidelityFX CAS
+            d3d_context->Draw(vertex_count, start_vertex_location);
+            ComPtr<ID3D11RenderTargetView> current_rtv;
+            d3d_context->OMGetRenderTargets(1, current_rtv.GetAddressOf(), nullptr);
+            if (current_rtv)
+            {
+                ComPtr<ID3D11Resource> rtv_res;
+                current_rtv->GetResource(rtv_res.GetAddressOf());
+                ComPtr<ID3D11Texture2D> rtv_tex;
+                if (rtv_res && SUCCEEDED(rtv_res.As(&rtv_tex)))
+                {
+                    D3D11_TEXTURE2D_DESC desc = {};
+                    rtv_tex->GetDesc(&desc);
+                    RenderTexture* cas_copy = RenderTexture::GetTemporary(
+                        desc.Format, RENDER_TEXTURE_BIND_SRV, desc.Width, desc.Height);
+                    d3d_context->CopyResource(cas_copy->GetResource(), rtv_res.Get());
+                    _pipeline_state_manager.SetShaderResourceView(cas_copy->GetShaderResourceView(), SHADER_TYPE_PIXEL, 0);
+                    _pipeline_state_manager.BindShader("SharpenPS"_id);
+                    _pipeline_state_manager.BindResourcesForCurrentShaders();
+                    d3d_context->Draw(vertex_count, start_vertex_location);
+                    RenderTexture::ReleaseTemporary(cas_copy);
+                }
+            }
+            return true;
+        }
+        return false;
+    case RedPixelShaderId::DOF_CUTSCENE_BLUR:
+    case RedPixelShaderId::DOF_CUTSCENE_COMBINE:
+        _dialogue_dof_active = true;
         return false;
     case RedPixelShaderId::DOF_GAMEPLAY_SETUP:
-        if (_configuration.gameplay_dof_blur_type == DEPTH_OF_FIELD_BLUR_TYPE_BOKEH)
+        _dialogue_dof_active = false;
+        if (_configuration.gameplay_dof_blur_type == DEPTH_OF_FIELD_BLUR_TYPE_BOKEH
+            || (_configuration.enable_w2_cinematic_dof && _configuration.enable_w2_dialogue_dof && _dialogue_dof_active))
         {
             _pipeline_state_manager.BindShader("BokehGameplayDofSetupPS"_id);
         }
@@ -367,9 +490,14 @@ bool RenderingEngine::OnDraw(RedShaderBinding red_shader_binding, UINT vertex_co
         }
         return false;
     case RedPixelShaderId::DOF_GAMEPLAY_BLUR:
-        if (_configuration.gameplay_dof_blur_type == DEPTH_OF_FIELD_BLUR_TYPE_BOKEH
-            && (_configuration.gameplay_dof_intensity > 0 && _configuration.gameplay_dof_config_mode == CONFIG_MODE_GLOBAL
-                || _configuration.gameplay_dof_intensity_scale > 0 && _configuration.gameplay_dof_config_mode == CONFIG_MODE_ENV))
+        if (_configuration.gameplay_dof_blur_type == DEPTH_OF_FIELD_BLUR_TYPE_BOKEH && _configuration.enable_w2_cinematic_dof)
+        {
+            // Witcher 2 HDR Bokeh DoF already ran in full HDR inside HdrPostProcess; skip redundant LDR DoF pass
+            return true;
+        }
+        if ((_configuration.gameplay_dof_blur_type == DEPTH_OF_FIELD_BLUR_TYPE_BOKEH
+                && (_configuration.gameplay_dof_intensity > 0 && _configuration.gameplay_dof_config_mode == CONFIG_MODE_GLOBAL
+                    || _configuration.gameplay_dof_intensity_scale > 0 && _configuration.gameplay_dof_config_mode == CONFIG_MODE_ENV)))
         {
             XMINT2 half_resolution = { _resolution.x / 2, _resolution.y / 2 };
 
@@ -554,8 +682,12 @@ bool RenderingEngine::OnDrawIndexed(RedShaderBinding red_shader_binding, UINT in
             return true;
         }
         return false;
+    case RedPixelShaderId::HAIRWORKS_POST_RESOLVE:
+        CaptureHairworksMask(d3d_context);
+        return false;
     case RedPixelShaderId::FIRE_SPARK:
-        if (_configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_TAA)
+        if (_configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_TAA
+            || _configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_DLAA)
         {
             // save original render targets
             ID3D11RenderTargetView* orig_rtvs[2] = {nullptr, nullptr};
@@ -610,6 +742,11 @@ bool RenderingEngine::OnDrawIndexedInstanced(RedShaderBinding red_shader_binding
         _pipeline_state_manager.BindResourcesForCurrentShaders();
         return false;
     case RedPixelShaderId::RAIN_DROPS:
+        // Only treat real raindrop sheets (>= 500 indices, post-lighting) as rain — never torch/candle heat cylinders!
+        if (index_count_per_instance >= 500 && !_is_before_lighting_pass)
+        {
+            _rain_seen_this_frame = true;
+        }
         if (_configuration.enable_refractive_raindrops && !_is_before_lighting_pass)
         {
             _post_processing_renderer.DrawRainDrops(d3d_context, index_count_per_instance, instance_count, start_index_location,
@@ -619,6 +756,10 @@ bool RenderingEngine::OnDrawIndexedInstanced(RedShaderBinding red_shader_binding
         }
         return false;
     case RedPixelShaderId::RAIN_DROPS_BOB:
+        if (index_count_per_instance >= 500 && !_is_before_lighting_pass)
+        {
+            _rain_seen_this_frame = true;
+        }
         if (_configuration.enable_refractive_raindrops && !_is_before_lighting_pass)
         {
             _post_processing_renderer.DrawRainDropsBob(d3d_context, index_count_per_instance, instance_count, start_index_location,
@@ -675,6 +816,20 @@ void RenderingEngine::OnPresent()
     _enabled_water_shader_this_frame = false;
     _is_ansel_enabled = false;
 
+    // Smoothly ramp live rain wetness when raindrops are drawn, and gradually dry when rain stops
+    float dt_rain = static_cast<float>(std::clamp(_frame_time, 0.0, 0.1));
+    if (_rain_seen_this_frame)
+    {
+        _live_rain_wetness = min(1.0f, _live_rain_wetness + dt_rain * 0.20f);
+    }
+    else
+    {
+        _live_rain_wetness = max(0.0f, _live_rain_wetness - dt_rain * 0.06f);
+    }
+    _rain_seen_this_frame = false;
+    _custom_frame_data_cbuffer->dynamic_rain_wetness =
+        _configuration.enable_rain_wetness ? max(_live_rain_wetness, _configuration.rain_wetness_override) : 0.0f;
+
     _custom_frame_data_cbuffer->frame_counter++;
     _custom_frame_data_cbuffer->frame_time_seconds = _frame_time;
     _custom_frame_data_cbuffer->frustum_volume_previous_view_projection_matrix = _custom_frame_data_cbuffer->
@@ -694,11 +849,13 @@ void RenderingEngine::OnPresent()
 
     _player_light_indices.clear();
 
-    // clear responsive AA mask
+    // clear responsive AA & HairWorks masks
     static const float responsive_aa_clear_color[4] = {0, 0, 0, 0};
     GetD3DContext()->ClearRenderTargetView(_responsive_aa_mask.GetRenderTargetView(), responsive_aa_clear_color);
+    GetD3DContext()->ClearRenderTargetView(_hairworks_mask.GetRenderTargetView(), responsive_aa_clear_color);
 
     _pipeline_state_manager.SetGlobalShaderResource(_responsive_aa_mask.GetShaderResourceView(), "_responsive_aa_mask"_id);
+    _pipeline_state_manager.SetGlobalShaderResource(_hairworks_mask.GetShaderResourceView(), "_hairworks_mask"_id);
 
     _apply_underwater_fog_mask = false;
 }
@@ -706,7 +863,8 @@ void RenderingEngine::SetConfiguration(Configuration configuration)
 {
     _configuration = configuration;
     _custom_frame_data_cbuffer->bloom_scattering = configuration.bloom_scattering;
-    _custom_frame_data_cbuffer->modify_tonemap = configuration.enable_tonemap;
+    _custom_frame_data_cbuffer->modify_tonemap = (configuration.tonemap_mode != TONEMAP_MODE_VANILLA) ? 1u : 0u;
+    _custom_frame_data_cbuffer->tonemap_mode = std::clamp(configuration.tonemap_mode, 0, 4);
     _custom_frame_data_cbuffer->exposure_scale = configuration.exposure_scale;
     _custom_frame_data_cbuffer->enable_custom_sun_radius = configuration.enable_custom_sun_radius;
     _custom_frame_data_cbuffer->custom_sun_radius = configuration.sun_radius * 10.0f;
@@ -716,7 +874,160 @@ void RenderingEngine::SetConfiguration(Configuration configuration)
     _custom_frame_data_cbuffer->vignette_intensity = configuration.vignette_intensity;
     _custom_frame_data_cbuffer->vignette_exponent = configuration.vignette_exponent;
     _custom_frame_data_cbuffer->vignette_start_offset = configuration.vignette_start_offset;
-    _custom_frame_data_cbuffer->sharpening = configuration.taa_sharpening;
+    if (configuration.enable_cas)
+    {
+        _custom_frame_data_cbuffer->sharpening = configuration.cas_sharpening;
+    }
+    else if (configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_TAA)
+    {
+        _custom_frame_data_cbuffer->sharpening = configuration.taa_sharpening;
+    }
+    else if (configuration.anti_aliasing_method == ANTI_ALIASING_METHOD_DLAA)
+    {
+        // Crispness restore for DLAA (keeps fine chainmail & armor details sharp without ringing/shimmer)
+        _custom_frame_data_cbuffer->sharpening = 0.42f;
+    }
+    else
+    {
+        _custom_frame_data_cbuffer->sharpening = 0.0f;
+    }
+    _custom_frame_data_cbuffer->enable_cas = configuration.enable_cas ? 1u : 0u;
+    _custom_frame_data_cbuffer->cas_sharpening = configuration.cas_sharpening;
+
+    // Witcher 2 Cinematic DoF
+    _custom_frame_data_cbuffer->enable_w2_cinematic_dof = configuration.enable_w2_cinematic_dof ? 1u : 0u;
+    _custom_frame_data_cbuffer->w2_dof_bokeh_boost = configuration.w2_dof_bokeh_boost;
+    _custom_frame_data_cbuffer->w2_dof_creamy_strength = configuration.w2_dof_creamy_strength;
+    _custom_frame_data_cbuffer->enable_w2_dialogue_dof = configuration.enable_w2_dialogue_dof ? 1u : 0u;
+    _custom_frame_data_cbuffer->w2_dialogue_dof_intensity = configuration.w2_dialogue_dof_intensity;
+    _custom_frame_data_cbuffer->w2_dialogue_min_focus_distance = configuration.w2_dialogue_min_focus_distance;
+
+    // SSILVB (VBAO + Multi-Bounce VBGI + SVGF)
+    _custom_frame_data_cbuffer->enable_ssilvb = configuration.enable_ssilvb ? 1u : 0u;
+    _custom_frame_data_cbuffer->ssilvb_gi_intensity = configuration.ssilvb_gi_intensity;
+    _custom_frame_data_cbuffer->ssilvb_ao_strength = configuration.ssilvb_ao_strength;
+    _custom_frame_data_cbuffer->ssilvb_multi_bounce = configuration.ssilvb_multi_bounce;
+    _custom_frame_data_cbuffer->ssilvb_radius = configuration.ssilvb_radius;
+    _custom_frame_data_cbuffer->ssilvb_debug_view = std::clamp(configuration.ssilvb_debug_view, 0, 2);
+
+    // Volumetric Fog & Tree God-Rays
+    _custom_frame_data_cbuffer->enable_volumetric_fog = configuration.enable_volumetric_fog ? 1u : 0u;
+    _custom_frame_data_cbuffer->volumetric_fog_intensity = configuration.volumetric_fog_intensity;
+    _custom_frame_data_cbuffer->volumetric_fog_anisotropy = configuration.volumetric_fog_anisotropy;
+    _custom_frame_data_cbuffer->volumetric_fog_height_falloff = configuration.volumetric_fog_height_falloff;
+    _custom_frame_data_cbuffer->volumetric_fog_local_lights = configuration.volumetric_fog_local_lights;
+
+    // Haircards & Foliage Micro-Sheen
+    _custom_frame_data_cbuffer->enable_haircard_upgrade = configuration.enable_haircard_upgrade ? 1u : 0u;
+    _custom_frame_data_cbuffer->haircard_shine_strength = configuration.haircard_shine_strength;
+    _custom_frame_data_cbuffer->haircard_ao_strength = configuration.haircard_ao_strength;
+    _custom_frame_data_cbuffer->enable_foliage_micro_sheen = configuration.enable_foliage_micro_sheen ? 1u : 0u;
+
+    // Hi-Z Screen-Space Reflections (SSR)
+    _custom_frame_data_cbuffer->enable_hiz_ssr = configuration.enable_hiz_ssr ? 1u : 0u;
+    _custom_frame_data_cbuffer->hiz_ssr_intensity = configuration.hiz_ssr_intensity;
+    _custom_frame_data_cbuffer->hiz_ssr_max_roughness = configuration.hiz_ssr_max_roughness;
+    _custom_frame_data_cbuffer->hiz_ssr_thickness = configuration.hiz_ssr_thickness;
+
+    // Dynamic Rain Wetness & Procedural Puddle Ripples
+    _custom_frame_data_cbuffer->enable_rain_wetness = configuration.enable_rain_wetness ? 1u : 0u;
+    _custom_frame_data_cbuffer->rain_wetness_strength = configuration.rain_wetness_strength;
+    _custom_frame_data_cbuffer->rain_puddle_coverage = configuration.rain_puddle_coverage;
+    _custom_frame_data_cbuffer->rain_ripple_intensity = configuration.rain_ripple_intensity;
+    _custom_frame_data_cbuffer->dynamic_rain_wetness =
+        configuration.enable_rain_wetness ? max(_live_rain_wetness, configuration.rain_wetness_override) : 0.0f;
+
+    // Local Light PCSS Contact-Hardening Soft Shadows (Torches / Campfires / Candles)
+    _custom_frame_data_cbuffer->enable_local_pcss = configuration.enable_local_pcss ? 1u : 0u;
+    _custom_frame_data_cbuffer->local_pcss_strength = configuration.local_pcss_strength;
+    _custom_frame_data_cbuffer->local_pcss_softness = configuration.local_pcss_softness;
+
+    // Physical Aerial Perspective (Rayleigh + Mie)
+    _custom_frame_data_cbuffer->enable_aerial_perspective = configuration.enable_aerial_perspective ? 1u : 0u;
+    _custom_frame_data_cbuffer->aerial_perspective_strength = configuration.aerial_perspective_strength;
+    _custom_frame_data_cbuffer->aerial_rayleigh_strength = configuration.aerial_rayleigh_strength;
+    _custom_frame_data_cbuffer->aerial_height_falloff = configuration.aerial_height_falloff;
+
+    // Auto-Exposure (Histogram), Local Tonemapping & Purkinje Night Vision
+    _custom_frame_data_cbuffer->enable_auto_exposure = configuration.enable_auto_exposure ? 1u : 0u;
+    _custom_frame_data_cbuffer->auto_exposure_speed_up = configuration.auto_exposure_speed_up;
+    _custom_frame_data_cbuffer->auto_exposure_speed_down = configuration.auto_exposure_speed_down;
+    _custom_frame_data_cbuffer->enable_local_tonemapping = configuration.enable_local_tonemapping ? 1u : 0u;
+    _custom_frame_data_cbuffer->local_tonemap_shadows = configuration.local_tonemap_shadows;
+    _custom_frame_data_cbuffer->local_tonemap_highlights = configuration.local_tonemap_highlights;
+    _custom_frame_data_cbuffer->enable_purkinje = configuration.enable_purkinje ? 1u : 0u;
+    _custom_frame_data_cbuffer->purkinje_strength = configuration.purkinje_strength;
+
+    // Debanding, Heat Haze, E3 Fiery Witcher Senses & Long-Range SSS
+    _custom_frame_data_cbuffer->enable_debanding = configuration.enable_debanding ? 1u : 0u;
+    _custom_frame_data_cbuffer->enable_heat_haze = configuration.enable_heat_haze ? 1u : 0u;
+    _custom_frame_data_cbuffer->heat_haze_strength = configuration.heat_haze_strength;
+    _custom_frame_data_cbuffer->enable_e3_senses_fire = configuration.enable_e3_senses_fire ? 1u : 0u;
+    _custom_frame_data_cbuffer->e3_senses_fire_strength = configuration.e3_senses_fire_strength;
+    _custom_frame_data_cbuffer->enable_long_range_sss = configuration.enable_long_range_sss ? 1u : 0u;
+
+    // Advanced PBR Lighting
+    _custom_frame_data_cbuffer->enable_micro_shadowing = configuration.enable_micro_shadowing ? 1u : 0u;
+    _custom_frame_data_cbuffer->micro_shadow_strength = configuration.micro_shadow_strength;
+    _custom_frame_data_cbuffer->enable_multiscatter_ggx = configuration.enable_multiscatter_ggx ? 1u : 0u;
+    _custom_frame_data_cbuffer->enable_bent_hemi_ambient = configuration.enable_bent_hemi_ambient ? 1u : 0u;
+    _custom_frame_data_cbuffer->bent_hemi_strength = configuration.bent_hemi_strength;
+    _custom_frame_data_cbuffer->enable_night_rim = configuration.enable_night_rim ? 1u : 0u;
+    _custom_frame_data_cbuffer->night_rim_strength = configuration.night_rim_strength;
+    _custom_frame_data_cbuffer->enable_snow_glints = configuration.enable_snow_glints ? 1u : 0u;
+    _custom_frame_data_cbuffer->snow_glint_strength = configuration.snow_glint_strength;
+    _custom_frame_data_cbuffer->enable_rain_streaks = configuration.enable_rain_streaks ? 1u : 0u;
+    _custom_frame_data_cbuffer->rain_streak_strength = configuration.rain_streak_strength;
+
+    // Valley Fog, Physical Sky, Shallow Water Absorption & E3 Bloom Shaping
+    _custom_frame_data_cbuffer->enable_valley_fog = configuration.enable_valley_fog ? 1u : 0u;
+    _custom_frame_data_cbuffer->valley_fog_density = configuration.valley_fog_density;
+    _custom_frame_data_cbuffer->valley_fog_height_offset = configuration.valley_fog_height_offset;
+    _custom_frame_data_cbuffer->enable_physical_sky = configuration.enable_physical_sky ? 1u : 0u;
+    _custom_frame_data_cbuffer->physical_sky_strength = configuration.physical_sky_strength;
+    _custom_frame_data_cbuffer->enable_shallow_water_abs = configuration.enable_shallow_water_abs ? 1u : 0u;
+    _custom_frame_data_cbuffer->shallow_water_abs_strength = configuration.shallow_water_abs_strength;
+    _custom_frame_data_cbuffer->enable_e3_bloom_shaping = configuration.enable_e3_bloom_shaping ? 1u : 0u;
+    _custom_frame_data_cbuffer->e3_bloom_threshold = configuration.e3_bloom_threshold;
+    _custom_frame_data_cbuffer->e3_bloom_knee = configuration.e3_bloom_knee;
+    _custom_frame_data_cbuffer->e3_fog_color_split = configuration.e3_fog_color_split;
+
+    // Bent Normals + Specular Occlusion
+    _custom_frame_data_cbuffer->enable_bent_normals_so = configuration.enable_bent_normals_so ? 1u : 0u;
+    _custom_frame_data_cbuffer->bent_normal_strength = configuration.bent_normal_strength;
+    _custom_frame_data_cbuffer->specular_occlusion_strength = configuration.specular_occlusion_strength;
+
+    // Stage 1: Atmosphere & Sharpness
+    _custom_frame_data_cbuffer->enable_mie_fog = configuration.enable_mie_fog ? 1u : 0u;
+    _custom_frame_data_cbuffer->mie_fog_anisotropy = configuration.mie_fog_anisotropy;
+    _custom_frame_data_cbuffer->mie_fog_intensity = configuration.mie_fog_intensity;
+    _custom_frame_data_cbuffer->mie_fog_warm_color = configuration.mie_fog_warm_color;
+    _custom_frame_data_cbuffer->mie_fog_cool_color = configuration.mie_fog_cool_color;
+
+    _custom_frame_data_cbuffer->enable_cloud_shadows = configuration.enable_cloud_shadows ? 1u : 0u;
+    _custom_frame_data_cbuffer->cloud_shadow_intensity = configuration.cloud_shadow_intensity;
+    _custom_frame_data_cbuffer->cloud_shadow_scale = configuration.cloud_shadow_scale;
+    _custom_frame_data_cbuffer->cloud_shadow_speed = configuration.cloud_shadow_speed;
+
+    // Stage 2: E3 Materials & Skin
+    _custom_frame_data_cbuffer->enable_e3_glossy_ground = configuration.enable_e3_glossy_ground ? 1u : 0u;
+    _custom_frame_data_cbuffer->e3_ground_roughness_scale = configuration.e3_ground_roughness_scale;
+    _custom_frame_data_cbuffer->e3_ground_fresnel_boost = configuration.e3_ground_fresnel_boost;
+    _custom_frame_data_cbuffer->e3_ground_bloom_boost = configuration.e3_ground_bloom_boost;
+
+    _custom_frame_data_cbuffer->enable_foliage_translucency = configuration.enable_foliage_translucency ? 1u : 0u;
+    _custom_frame_data_cbuffer->foliage_translucency_strength = configuration.foliage_translucency_strength;
+
+    _custom_frame_data_cbuffer->enable_roach_satin_coat = configuration.enable_roach_satin_coat ? 1u : 0u;
+    _custom_frame_data_cbuffer->roach_satin_strength = configuration.roach_satin_strength;
+
+    _custom_frame_data_cbuffer->enable_sssss = configuration.enable_sssss ? 1u : 0u;
+    _custom_frame_data_cbuffer->sssss_strength = configuration.sssss_strength;
+    _custom_frame_data_cbuffer->sssss_radius = configuration.sssss_radius;
+
+    // Update DLAA Preset & NVIDIA Reflex mode dynamically
+    NvidiaSdkManager::Get().SetDlaaPreset(configuration.dlaa_preset);
+    NvidiaSdkManager::Get().UpdateReflexConfig(configuration.reflex_mode, configuration.reflex_fps_limit);
     _custom_frame_data_cbuffer->underwater_fog_diffusion_scale = configuration.underwater_fog_diffusion;
     _custom_frame_data_cbuffer->underwater_fog_anisotropy = configuration.underwater_fog_anisotropy;
     _custom_frame_data_cbuffer->water_depth_scale = configuration.water_depth_scale;
@@ -814,4 +1125,29 @@ bool RenderingEngine::IsCameraCut(const float3& current_camera_position, const f
     float position_delta = sqrtf(squared_camera_position_frame_delta);
 
     return cos_camera_direction_frame_delta < 0.25 || position_delta > 2;
+}
+void RenderingEngine::CaptureHairworksMask(ID3D11DeviceContext* d3d_context)
+{
+    if (_resolution.x <= 0 || _resolution.y <= 0 || _hairworks_mask.GetUnorderedAccessView() == nullptr)
+    {
+        return;
+    }
+    ComPtr<ID3D11ShaderResourceView> hw_color_srv;
+    d3d_context->PSGetShaderResources(0, 1, hw_color_srv.GetAddressOf());
+    if (!hw_color_srv)
+    {
+        return;
+    }
+
+    _pipeline_state_manager.SetShaderResourceView(hw_color_srv.Get(), SHADER_TYPE_COMPUTE, 50);
+    _pipeline_state_manager.SetUnorderedAccessView(_hairworks_mask.GetUnorderedAccessView(), SHADER_TYPE_COMPUTE, 0);
+    _pipeline_state_manager.BindShader("ExtractHairworksMaskCS"_id);
+    _pipeline_state_manager.BindResourcesForCurrentShaders();
+    d3d_context->Dispatch(
+        static_cast<UINT>(std::ceil(_resolution.x / 8.0)),
+        static_cast<UINT>(std::ceil(_resolution.y / 8.0)),
+        1);
+    _pipeline_state_manager.SetUnorderedAccessView(nullptr, SHADER_TYPE_COMPUTE, 0);
+    _pipeline_state_manager.SetShaderResourceView(nullptr, SHADER_TYPE_COMPUTE, 50);
+    _pipeline_state_manager.RestoreOriginalPipelineState();
 }

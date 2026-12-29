@@ -121,11 +121,18 @@ public:
             return E_FAIL;
         }
 
-        // search upper level directories
+        // search upper level directories (supports both flat filenames and relative subfolder paths)
         fs::path current_path = _parent_file_path.parent_path();
         bool found_file = false;
         while (!found_file)
         {
+            fs::path candidate = current_path / pFileName;
+            if (fs::exists(candidate) && fs::is_regular_file(candidate))
+            {
+                file_path = candidate;
+                found_file = true;
+                break;
+            }
             for (const auto& directory_entry : fs::directory_iterator(current_path))
             {
                 if (directory_entry.path().filename() == pFileName)
@@ -135,11 +142,16 @@ public:
                     break;
                 }
             }
-            if (current_path.filename() == "shaders")
+            if (found_file || current_path.filename() == "shaders" || current_path.filename() == "shaders_v2")
             {
                 break;
             }
-            current_path = current_path.parent_path();
+            fs::path parent = current_path.parent_path();
+            if (parent == current_path)
+            {
+                break;
+            }
+            current_path = parent;
         }
         if (!found_file)
         {

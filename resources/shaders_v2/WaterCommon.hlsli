@@ -46,6 +46,15 @@ void GetWaterScatteringAbsorbtion(out float3 scattering_coefficient, out float3 
 {
     scattering_coefficient = water_scattering_coefficient;
     absorbtion_coefficient = water_absorbtion_coefficient;
+
+    // Physical Shallow Water RGB Beer-Lambert Absorption:
+    // Red wavelength absorbs fastest (~0.4m), green medium (~2.0m), blue penetrates deepest -> crisp turquoise shorelines!
+    if (enable_shallow_water_abs && shallow_water_abs_strength > 0.005f)
+    {
+        float3 phys_abs = float3(0.42f, 0.11f, 0.045f) * shallow_water_abs_strength;
+        absorbtion_coefficient = max(absorbtion_coefficient, phys_abs);
+        scattering_coefficient = lerp(scattering_coefficient, max(scattering_coefficient, float3(0.008f, 0.032f, 0.042f)), saturate(shallow_water_abs_strength * 0.35f));
+    }
 }
 
 SamplerState _linear_wrap_sampler;

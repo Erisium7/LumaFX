@@ -49,6 +49,7 @@ private:
     double RefreshFrameTime();
 
     bool IsCameraCut(const float3& current_camera_position, const float3& previous_camera_position, const float3& current_camera_direction, const float3 previous_camera_direction);
+    void CaptureHairworksMask(ID3D11DeviceContext* d3d_context);
 
     PipelineStateManager& _pipeline_state_manager;
     ConstantBuffer<CustomFrameData>& _custom_frame_data_cbuffer;
@@ -73,9 +74,14 @@ private:
 
     bool _enabled_water_shader_this_frame = false;
     bool _is_water_shader_active = false;
+    bool _rain_seen_this_frame = false;
+    float _live_rain_wetness = 0.0f;
     bool _is_before_lighting_pass = true;
     bool _is_ansel_enabled = false;
     bool _is_cutscene = false;
+    bool _prev_is_cutscene = false;
+    bool _dialogue_dof_active = false;
+    float _current_fov_deg = 60.0f;
     bool _is_bob = false;
     bool _is_inventory = false;
 
@@ -91,6 +97,7 @@ private:
     std::vector<int> _player_light_indices;
 
     RenderTexture _responsive_aa_mask{ DXGI_FORMAT_R8_SNORM, RENDER_TEXTURE_BIND_SRV | RENDER_TEXTURE_BIND_RTV };
+    RenderTexture _hairworks_mask{ DXGI_FORMAT_R8_UNORM, RENDER_TEXTURE_BIND_SRV | RENDER_TEXTURE_BIND_UAV | RENDER_TEXTURE_BIND_RTV };
 
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> _underwater_post_process_mask;
     bool _apply_underwater_fog_mask = false;

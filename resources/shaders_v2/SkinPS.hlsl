@@ -1,3 +1,4 @@
+#include "CustomData.hlsli"
 #include "WaterCommon.hlsli"
 
 Texture2D<float4> t23 : register(t23);
@@ -265,6 +266,7 @@ void PSMain(
     r7.zw = float2(0, 0);
     r12.xyzw = t17.Load(r7.xyz).xyzw;
 
+    float saved_skin_shadow = r12.y;
     float exterior_lighting_scale = r12.z;
 
     r5.z = cmp(0 < cb4[26].x);
@@ -1414,6 +1416,27 @@ void PSMain(
     r6.xyz = r8.xyz * r3.xyz;
     r3.xyz = r4.xyz * r3.xyz;
     r0.xyz = r0.xyz * r5.xyz + r6.xyz;
+
+    // Stage 2: Subtle Physical Backlit Ear/Nostril Translucency ONLY (zero orange face tint!)
+    // Uses saved_skin_shadow (before r12.yz is overwritten at line 1366) & engine diffuse scale (cb12[183].z * PI_RCP)
+    // Main soft dermal scattering is handled cleanly by energy-conserving screen-space Jimenez SSSSS!
+    [branch]
+    if (enable_sssss && sssss_strength > 0.001f)
+    {
+        float3 sss_l = cb13[0].xyz;
+        float real_sun = saturate(saved_skin_shadow) * saturate(exterior_lighting_scale) * saturate(sss_l.z * 5.0f);
+        if (real_sun > 0.01f)
+        {
+            // Strict backlit ruby glow ONLY on thin skin edges (ears, nostril rims) when sun is behind head
+            float backlit_phase = pow(saturate(dot(sss_l, -r11.xyz)), 4.0f);
+            float rim_grazing = pow(saturate(1.0f - saturate(dot(r9.xyz, r11.xyz))), 3.5f);
+            float thin_mask = saturate(r1.y * 0.90f) * rim_grazing;
+            float3 sun_scaled = min(cb13[1].xyz * cb12[183].z * 0.31830987f, float3(1.5f, 1.5f, 1.5f));
+            float3 backlit_sss = sun_scaled * float3(0.95f, 0.28f, 0.12f) * (backlit_phase * thin_mask * 0.35f * real_sun * saturate(sssss_strength));
+            r0.xyz += backlit_sss;
+        }
+    }
+
     r0.xyz = r2.xyz * r0.xyz + r3.xyz;
     o0.xyz = r1.xzw * r5.xyz + r0.xyz;
     o0.w = 1;

@@ -548,17 +548,30 @@ void PSMain(
     r9.w = dot(r5.xyz, r11.xyz);
     r10.w = max(0, r9.w);
 
-    DirectionalShadowArgs args;
-    args.world_position = world_position.xyz;
-    args.cascade_shadow_map = t8;
-    args.cascade_shadow_sampler = s9_s;
-    args.noise_01 = frac(GetStaticBlueNoise(sv_position.xy) + sv_sample_index * 0.25);
-    args.is_vegetation_shadow = false;
-    args.cloud_shadow_map = t14;
-    args.cloud_shadow_sampler = s14_s;
-    args.terrain_shadow_height_map = t19;
-    args.terrain_shadow_sampler = s10_s;
-    float shadow_factor = ComputeDirectionalShadow(args, hairworks_shadow_sample_count);
+    TerrainShadowArgs hw_terrain_args;
+    hw_terrain_args.shadow_height_map = t19;
+    hw_terrain_args.shadow_sampler = s10_s;
+    hw_terrain_args.world_position = world_position.xyz;
+    hw_terrain_args.is_on_terrain = false;
+    hw_terrain_args.bias_offset_scale = 0;
+    float shadow_factor = ComputeTerrainShadow(hw_terrain_args);
+    [branch]
+    if (shadow_factor > 0)
+    {
+        CascadeShadowArgs hw_cascade_args;
+        hw_cascade_args.shadow_map = t8;
+        hw_cascade_args.shadow_sampler = s9_s;
+        hw_cascade_args.world_position = world_position.xyz + r5.xyz * 0.008f;
+        hw_cascade_args.noise_01 = InterleavedGradientNoise(sv_position.xy + float2(sv_sample_index * 3.0f, sv_sample_index * 5.0f));
+        hw_cascade_args.is_vegetation_shadow = false;
+        shadow_factor *= ComputeCascadeShadowCharacterSmooth(hw_cascade_args);
+
+        CloudShadowArgs hw_cloud_args;
+        hw_cloud_args.shadow_map = t14;
+        hw_cloud_args.shadow_sampler = s14_s;
+        hw_cloud_args.world_position = world_position.xyz;
+        shadow_factor *= ComputeCloudShadow(hw_cloud_args);
+    }
     r1.x = shadow_factor;
     r8.xzw = r8.xzw * r1.xxx;
 

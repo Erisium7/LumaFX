@@ -29,21 +29,46 @@ void PSMain(
     r1.xyzw = r1.xyxy * float4(0.5, -0.5, 0.5, -0.5) + float4(0.5, 0.5, 0.5, 0.5);
 
     float2 shadow_tex_coord = r1.xy;
-    const int shadow_sample_count = 16;
-    const float rcp_sample_count = 1.0f / shadow_sample_count;
-    float noise = GetStaticBlueNoise(sv_position.xy);
-    float filter_radius = cb3[20].x;
-    float shadow_map_depth = r0.x;
-    float shadow_factor = 0;
-    [unroll]
-    for (int i = 0; i < shadow_sample_count; i++)
+    // Smooth 16-tap concentric Gaussian-weighted PCF disk (NO static blue-noise stippling on faces!
+    // SkinPS renders forward and is never temporally filtered, so random noise sticks visibly to skin.)
+    static const float3 smooth_disk[16] =
     {
-        float2 sample_offset = VogelDiskSample(i, rcp_sample_count, noise, filter_radius);
-        float2 offset_tex_coord = shadow_tex_coord + sample_offset;
+        float3( 0.0000f,  0.0000f, 1.35f),
+        float3( 0.4200f,  0.0000f, 1.05f),
+        float3(-0.2100f,  0.3637f, 1.05f),
+        float3(-0.2100f, -0.3637f, 1.05f),
+        float3( 0.6800f,  0.2817f, 0.85f),
+        float3( 0.2817f,  0.6800f, 0.85f),
+        float3(-0.2817f,  0.6800f, 0.85f),
+        float3(-0.6800f,  0.2817f, 0.85f),
+        float3(-0.6800f, -0.2817f, 0.85f),
+        float3(-0.2817f, -0.6800f, 0.85f),
+        float3( 0.2817f, -0.6800f, 0.85f),
+        float3( 0.6800f, -0.2817f, 0.85f),
+        float3( 0.9600f,  0.0000f, 0.60f),
+        float3( 0.0000f,  0.9600f, 0.60f),
+        float3(-0.9600f,  0.0000f, 0.60f),
+        float3( 0.0000f, -0.9600f, 0.60f)
+    };
+    // Tiny subtle angle break-up with Interleaved Gradient Noise (eliminates both banding AND static salt-pepper grain!)
+    float angle = (InterleavedGradientNoise(sv_position.xy) - 0.5f) * 0.15f;
+    float sn, cs;
+    sincos(angle, sn, cs);
+    float2x2 rot = float2x2(cs, -sn, sn, cs);
 
-        shadow_factor += t11.SampleCmpLevelZero(s9_s, offset_tex_coord, shadow_map_depth);
+    float filter_radius = cb3[20].x * 1.15f;
+    float shadow_map_depth = r0.x;
+    float shadow_factor = 0.0f;
+    float weight_sum = 0.0f;
+    [unroll]
+    for (int i = 0; i < 16; i++)
+    {
+        float2 sample_offset = mul(rot, smooth_disk[i].xy) * filter_radius;
+        float w = smooth_disk[i].z;
+        shadow_factor += t11.SampleCmpLevelZero(s9_s, shadow_tex_coord + sample_offset, shadow_map_depth) * w;
+        weight_sum += w;
     }
-    shadow_factor *= rcp_sample_count;
+    shadow_factor /= weight_sum;
     o0.xyzw = shadow_factor;
     return;
 

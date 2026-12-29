@@ -51,9 +51,23 @@ float3 ApplyParametricColorBalance(float3 color)
 
 void ApplyPostProcessDithering(in uint2 pixel_coord, inout float3 color)
 {
-	// add dithering before quantizing to 8 bits
-    float3 dither = GetStaticBlueNoise(pixel_coord);
-    color += (dither * 2 - 0.5) / 255.0;
+    // True Zero-Mean Triangular-PDF (TPDF) Animated Blue Noise SDR Debanding (eliminates sky/fog 8-bit banding!)
+    [branch]
+    if (enable_debanding)
+    {
+        float3 bn0 = GetAnimatedBlueNoise(int2(pixel_coord)).rgb;
+        float3 bn1 = GetAnimatedBlueNoise(int2(pixel_coord) + int2(17, 31)).rgb;
+        // Triangular distribution in [-1, +1] with exact 0.0 mean (zero black-level lift!)
+        float3 tpdf = (bn0 - bn1);
+        // Slightly stronger micro-dither in dark gradients (night sky / deep fog) where 8-bit banding is most visible
+        float dark_boost = lerp(1.35f, 0.95f, smoothstep(0.02f, 0.35f, Luminance(color)));
+        color += (tpdf * dark_boost) / 255.0f;
+    }
+    else
+    {
+        float3 dither = GetStaticBlueNoise(pixel_coord).rgb;
+        color += (dither - 0.5f) / 255.0f;
+    }
 }
 
 float GetCinematicBorder(uint2 pixel_coord)

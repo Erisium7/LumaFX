@@ -1,3 +1,4 @@
+#include "CustomData.hlsli"
 #include "WaterCommon.hlsli"
 
 ByteAddressBuffer t20 : register(t20);
@@ -223,6 +224,7 @@ void PSMain(
 		r4.w = dot(r7.xyz, r7.xyz);
 		r4.w = rsqrt(r4.w);
 		r6.yzw = r7.xyz * r4.www;
+		float3 saved_hair_normal = r6.yzw;
 		r4.w = dot(v7.xyz, v7.xyz);
 		r4.w = rsqrt(r4.w);
 		r7.xyz = v7.xyz * r4.www;
@@ -734,6 +736,52 @@ void PSMain(
 		r6.xyz = r11.xyz * r3.xyz;
 		r3.xyz = r12.xyz * r3.xyz;
 		r4.xyz = r4.xyz * r5.xyz + r6.xyz;
+
+		// Haircards Anisotropic Upgrade: Subtle, physical Kajiya-Kay / Marschner shine, gentle rim & strand AO
+		[branch]
+		if (enable_haircard_upgrade)
+		{
+			float3 h_albedo = max(r0.yzw, 0.01f);
+			float3 h_n = normalize(saved_hair_normal);
+			float3 h_t = normalize(v9.xyz);
+			float3 h_v = normalize(r9.xyz);
+			float3 h_l = normalize(cb13[0].xyz);
+			float3 h_half = normalize(h_l + h_v);
+
+			// Gentle strand depth AO (adds subtle volume without darkening hair too much)
+			float strand_ao = pow(saturate(ao_shadows_interior.x), 1.25f);
+			float ao_factor = lerp(1.0f, strand_ao, saturate(haircard_ao_strength * 0.42f));
+			r4.xyz *= ao_factor;
+
+			// Scale sunlight by engine's specular intensity (cb12[183].w) & soft cap so hair NEVER glows!
+			float sun_vis = saturate(ao_shadows_interior.y) * saturate(h_l.z * 5.0f);
+			float3 hair_sun = min(cb13[1].xyz * cb12[183].w, float3(2.2f, 2.2f, 2.2f)) * sun_vis;
+
+			// Tight primary cuticle sheen along strands (subtle silky gleam)
+			float3 t1_shift = normalize(h_t + h_n * 0.10f);
+			float tdoth1 = dot(t1_shift, h_half);
+			float sinth1 = sqrt(max(1.0f - tdoth1 * tdoth1, 0.0f));
+			float spec_primary = pow(sinth1, 96.0f) * smoothstep(0.05f, 0.45f, dot(h_n, h_l));
+
+			// Soft secondary albedo-tinted lobe (subtle depth on silver/dark/auburn hair)
+			float3 t2_shift = normalize(h_t - h_n * 0.16f);
+			float tdoth2 = dot(t2_shift, h_half);
+			float sinth2 = sqrt(max(1.0f - tdoth2 * tdoth2, 0.0f));
+			float spec_secondary = pow(sinth2, 26.0f) * smoothstep(-0.05f, 0.35f, dot(h_n, h_l));
+
+			// Delicate backlit grazing rim strictly at hair edges under sunlight
+			float rim_f = pow(saturate(1.0f - abs(dot(h_n, h_v))), 4.0f);
+			float backlit = pow(saturate(dot(h_l, -h_v)), 4.0f) * rim_f;
+
+			float3 primary_col = hair_sun * (spec_primary * 0.065f);
+			float3 secondary_col = hair_sun * lerp(float3(1.0f, 0.96f, 0.90f), h_albedo * 1.8f, 0.75f) * (spec_secondary * 0.045f);
+			float3 rim_col = hair_sun * lerp(float3(1.0f, 0.94f, 0.85f), h_albedo * 1.6f, 0.65f) * (backlit * 0.085f);
+
+			float shine = saturate(haircard_shine_strength) * ao_factor;
+			r3.xyz += (primary_col + secondary_col + rim_col) * shine;
+			r2.xyz *= (1.0f + rim_f * shine * 0.12f);
+		}
+
 		r0.xyz = r0.yzw * r4.xyz + r3.xyz;
 		r1.xyz = r2.xyz * r5.xyz + r0.xyz;
 	}

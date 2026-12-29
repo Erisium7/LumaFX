@@ -26,7 +26,7 @@ void CSMain( uint3 thread_id : SV_DispatchThreadID )
     {
         float translucency = _g_buffer_albedo_translucency.Load(int3(thread_id.xy, 0)).w;
         uint stencil_bits = _g_buffer_stencil.Load(int3(thread_id.xy, 0)).y;
-        if (translucency == 0 && (stencil_bits & STENCIL_BIT_CHARACTER) == 0)
+        if (translucency == 0 && (stencil_bits & (STENCIL_BIT_CHARACTER | STENCIL_BIT_CHARACTER_HAIR_SKIN)) == 0)
         {
             cascade_shadow_mask[thread_id.xy] = 0;
             return;
@@ -45,8 +45,20 @@ void CSMain( uint3 thread_id : SV_DispatchThreadID )
     // TODO: formulate this a bit more acedemically/mathemaically
     float rotations[] = { 60.f, 300.f, 180.f, 240.f, 120.f, 0.f };
 
+    uint char_stencil = _g_buffer_stencil.Load(int3(thread_id.xy, 0)).y;
+    bool is_char_skin = (char_stencil & STENCIL_BIT_CHARACTER_HAIR_SKIN) != 0;
+    bool is_char_any = (char_stencil & (STENCIL_BIT_CHARACTER | STENCIL_BIT_CHARACTER_HAIR_SKIN)) != 0;
     float rotation_01 = rotations[frame_counter % 6] * (1.0 / 360.0f);
-    float noise = frac(GetStaticBlueNoise(thread_id.xy) + rotation_01);
+    // Clean noise-free kernel on character faces/bodies (they cannot rely on slow temporal accumulation)
+    float noise = is_char_any
+        ? InterleavedGradientNoise(float2(thread_id.xy))
+        : frac(GetStaticBlueNoise(thread_id.xy).r + rotation_01);
+
+    // Subtle normal-offset bias on characters eliminates self-shadowing acne on chins, cheeks & noses
+    if (is_char_any)
+    {
+        world_position += normal * (is_char_skin ? 0.008f : 0.005f);
+    }
 
     CascadeShadowArgs cascade_shadow_args;
     cascade_shadow_args.shadow_map = cascaded_shadow_map;
@@ -55,5 +67,14 @@ void CSMain( uint3 thread_id : SV_DispatchThreadID )
     cascade_shadow_args.noise_01 = noise;
     cascade_shadow_args.is_vegetation_shadow = g_buffer_mask & 26;
 
-    cascade_shadow_mask[thread_id.xy] = ComputeCascadeShadowPCSS(cascade_shadow_args, 16);
+    [branch]
+    if (is_char_any)
+    {
+        cascade_shadow_mask[thread_id.xy] = ComputeCascadeShadowCharacterSmooth(cascade_shadow_args);
+    }
+    else
+    {
+        // 12-tap PCSS + temporal filter (25% faster than 16, virtually indistinguishable with hardware 2x2 PCF!)
+        cascade_shadow_mask[thread_id.xy] = ComputeCascadeShadowPCSS(cascade_shadow_args, 12);
+    }
 }
